@@ -93,9 +93,9 @@ if bash scripts/restore-git-state.sh >/dev/null 2>&1; then
   fail 'restore unexpectedly succeeded with the wrong encryption password'
 fi
 
-# A new branch and encryption password must leave the previous snapshot intact.
+# Isolated state generation must not modify the previous snapshot.
 old_commit="$(git --git-dir="$bare_repo" rev-parse refs/heads/devbox-state)"
-export DEVBOX_STATE_BRANCH='devbox-state-v2'
+export DEVBOX_STATE_BRANCH='brunch_2027'
 export DEVBOX_STATE_PASSWORD='ci-only-new-state-password-not-a-real-secret'
 export PERSIST_ROOT="$tmp/fresh-state"
 bash scripts/restore-git-state.sh
