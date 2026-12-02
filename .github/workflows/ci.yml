@@ -27,6 +27,9 @@ jobs:
             bash -n "$script" || exit 1
           done
 
+      - name: Verify .NET shell profile regression
+        run: bash tests/test-shell-toolchain.sh
+
       - name: Git-backed persistence behavior
         run: |
           sudo apt-get update -qq

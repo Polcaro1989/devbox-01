@@ -60,6 +60,11 @@ jobs:
       - name: Restore persistent user state
         run: bash scripts/restore-git-state.sh
 
+      - name: Configure and verify login shell toolchain
+        run: |
+          bash scripts/configure-shell-toolchain.sh
+          env -u DOTNET_ROOT PATH=/usr/bin:/bin bash --noprofile --norc -c 'source "$HOME/.bashrc"; dotnet --list-sdks'
+
       - name: Connect private Tailscale network
         uses: tailscale/github-action@v4
         with:
