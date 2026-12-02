@@ -29,6 +29,9 @@ jobs:
             bash -n "$script" || exit 1
           done
 
+      - name: Verify project dependency manifest
+        run: bash tests/test-project-packages.sh
+
       - name: Verify .NET shell profile regression
         run: bash tests/test-shell-toolchain.sh
 

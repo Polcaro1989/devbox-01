@@ -3,13 +3,11 @@ set -euo pipefail
 
 export DEBIAN_FRONTEND=noninteractive
 
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+package_lines="$(bash "$ROOT_DIR/scripts/read-project-packages.sh" "$ROOT_DIR/config/project-packages.txt")"
+mapfile -t project_packages <<< "$package_lines"
 sudo apt-get update
-sudo apt-get install -y --no-install-recommends \
-  ca-certificates curl git unzip zip xz-utils jq \
-  build-essential pkg-config \
-  php-cli php-curl php-mbstring php-xml php-zip php-bcmath php-intl php-sqlite3 \
-  composer \
-  python3 python3-pip python3-venv
+sudo apt-get install -y --no-install-recommends --no-remove "${project_packages[@]}"
 sudo rm -rf /var/lib/apt/lists/*
 
 export NVM_DIR="$HOME/.nvm"
