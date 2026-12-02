@@ -79,10 +79,12 @@ jobs:
           actual=$(SSHPASS="$SSH_PASSWORD" sshpass -e ssh "${ssh_args[@]}" runner@127.0.0.1 whoami)
           test "$actual" = runner
           echo 'PASS: correct fixture password authenticates on loopback'
-          if SSHPASS='ci-only-wrong-password' sshpass -e ssh "${ssh_args[@]}" runner@127.0.0.1 true; then
+          if denied=$(SSHPASS='ci-only-wrong-password' sshpass -e ssh "${ssh_args[@]}" runner@127.0.0.1 true 2>&1); then
             echo 'Wrong password accepted' >&2; exit 1
           else
-            test "$?" -eq 5
+            rc=$?
+            case "$rc" in 5|255) ;; *) echo "Unexpected SSH exit code: $rc" >&2; exit 1;; esac
+            grep -Fq 'Permission denied' <<< "$denied" || { echo 'Expected authentication denial, not a connection error' >&2; exit 1; }
           fi
           echo 'PASS: incorrect password rejected'
           sudo /usr/sbin/sshd -T -f "$RUNNER_TEMP/actions-server/sshd_config" | grep -Fx 'permitrootlogin no'
