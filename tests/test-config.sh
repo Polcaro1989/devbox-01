@@ -207,7 +207,7 @@ if [[ -z "$verify_line" || -z "$push_line" ]] || ! (( verify_line < push_line ))
 fi
 
 STATE_RESTORE=scripts/restore-git-state.sh
-for text in 'manifest.sha256' 'sha256sum -c' 'gpg --batch' 'tar --zstd -tf' 'tar --zstd -xpf' 'No persistent state branch found'; do
+for text in 'manifest.sha256' 'content.sha256' 'verify_digest "$repo_dir/manifest.sha256" "$encrypted"' 'verify_digest "$repo_dir/content.sha256" "$archive"' 'sha256sum "$file"' 'gpg --batch' 'tar --zstd -tf' 'tar --zstd -xpf' 'tar --zstd --compare' 'No persistent state branch found'; do
   require_literal "$STATE_RESTORE" "$text"
 done
 
