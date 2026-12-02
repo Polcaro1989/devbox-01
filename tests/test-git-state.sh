@@ -93,4 +93,19 @@ if bash scripts/restore-git-state.sh >/dev/null 2>&1; then
   fail 'restore unexpectedly succeeded with the wrong encryption password'
 fi
 
+# A new branch and encryption password must leave the previous snapshot intact.
+old_commit="$(git --git-dir="$bare_repo" rev-parse refs/heads/devbox-state)"
+export DEVBOX_STATE_BRANCH='devbox-state-v2'
+export DEVBOX_STATE_PASSWORD='ci-only-new-state-password-not-a-real-secret'
+export PERSIST_ROOT="$tmp/fresh-state"
+bash scripts/restore-git-state.sh
+[[ ! -e "$PERSIST_ROOT/latest-only.txt" ]] || fail 'old snapshot leaked into fresh branch'
+mkdir -p "$PERSIST_ROOT"
+printf 'fresh state\n' > "$PERSIST_ROOT/new.txt"
+bash scripts/save-git-state.sh
+export PERSIST_ROOT="$tmp/fresh-restored"
+bash scripts/restore-git-state.sh
+[[ "$(cat "$PERSIST_ROOT/new.txt")" == 'fresh state' ]] || fail 'fresh snapshot restore failed'
+[[ "$(git --git-dir="$bare_repo" rev-parse refs/heads/devbox-state)" == "$old_commit" ]] || fail 'previous snapshot branch changed'
+
 echo 'PASS: Git-backed persistent state preserves working-tree state and keeps one reachable snapshot'

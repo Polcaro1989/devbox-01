@@ -20,7 +20,7 @@ jobs:
       DEVBOX_STATE_REPO: Polcaro1989/Repository-
       DEVBOX_STATE_TOKEN: ${{ secrets.DEVBOX_STATE_TOKEN }}
       DEVBOX_STATE_PASSWORD: ${{ secrets.DEVBOX_STATE_PASSWORD }}
-      DEVBOX_STATE_BRANCH: devbox-state
+      DEVBOX_STATE_BRANCH: devbox-state-v2
 
     steps:
       - name: Checkout
