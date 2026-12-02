@@ -1,0 +1,8 @@
+# Opt-in for a Docker host controlled by the project owner.
+services:
+  devbox:
+    volumes:
+      - devbox_user_home:/home/dev
+
+volumes:
+  devbox_user_home:

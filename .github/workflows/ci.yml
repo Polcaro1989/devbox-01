@@ -49,6 +49,9 @@ jobs:
       - name: Verify Docker toolchain
         run: docker run --rm --entrypoint /usr/local/bin/verify-toolchain devbox-fullstack:test
 
+      - name: Verify owned-host volume persistence
+        run: bash tests/test-owned-host-persistence.sh devbox-fullstack:test
+
   server-smoke:
     if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
