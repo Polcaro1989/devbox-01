@@ -3,7 +3,9 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 image="${1:-devbox-fullstack:test}"
 # Verify that the opt-in override retains the original mounts.
-DEVBOX_SSH_PASSWORD=ci-only-placeholder-not-a-real-secret \
+export DEVBOX_SSH_PASSWORD
+printf -v DEVBOX_SSH_PASSWORD '%s' 'ci-only-placeholder-not-a-real-secret'
+
   docker compose -f docker-compose.yml -f compose.persistence.yml config --format json |
   python3 -c 'import json,sys
 c=json.load(sys.stdin)
