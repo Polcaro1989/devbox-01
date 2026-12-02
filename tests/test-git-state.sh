@@ -73,6 +73,10 @@ for state_file in "${state_files[@]}"; do
 done
 
 export PERSIST_ROOT="$restored"
+original_snapshot="$(git --git-dir="$bare_repo" rev-parse refs/heads/devbox-state)"
+bash scripts/restore-git-state.sh --audit
+[[ ! -e "$PERSIST_ROOT" ]] || fail "audit modified the restore target"
+[[ "$(git --git-dir="$bare_repo" rev-parse refs/heads/devbox-state)" == "$original_snapshot" ]] || fail "audit changed remote state"
 bash scripts/restore-git-state.sh
 
 [[ -f "$restored/latest-only.txt" ]] || fail 'latest-only file was not restored'
@@ -93,11 +97,17 @@ if bash scripts/restore-git-state.sh >/dev/null 2>&1; then
   fail 'restore unexpectedly succeeded with the wrong encryption password'
 fi
 
+if bash scripts/restore-git-state.sh --audit >/dev/null 2>&1; then
+  fail "audit accepted wrong encryption password"
+fi
 # Isolated state generation must not modify the previous snapshot.
 old_commit="$(git --git-dir="$bare_repo" rev-parse refs/heads/devbox-state)"
 export DEVBOX_STATE_BRANCH='brunch_2027'
 export DEVBOX_STATE_PASSWORD='ci-only-new-state-password-not-a-real-secret'
 export PERSIST_ROOT="$tmp/fresh-state"
+if bash scripts/restore-git-state.sh --audit >/dev/null 2>&1; then
+  fail "audit accepted missing snapshot"
+fi
 bash scripts/restore-git-state.sh
 [[ ! -e "$PERSIST_ROOT/latest-only.txt" ]] || fail 'old snapshot leaked into fresh branch'
 mkdir -p "$PERSIST_ROOT"
@@ -108,4 +118,15 @@ bash scripts/restore-git-state.sh
 [[ "$(cat "$PERSIST_ROOT/new.txt")" == 'fresh state' ]] || fail 'fresh snapshot restore failed'
 [[ "$(git --git-dir="$bare_repo" rev-parse refs/heads/devbox-state)" == "$old_commit" ]] || fail 'previous snapshot branch changed'
 
+# Corrupt the plaintext digest in the disposable local repository only.
+git clone -q --branch brunch_2027 "$bare_repo" "$tmp/corrupt"
+git -C "$tmp/corrupt" config user.email ci@example.invalid
+git -C "$tmp/corrupt" config user.name CI
+printf "%064d  snapshot.tar.zst\n" 0 > "$tmp/corrupt/content.sha256"
+git -C "$tmp/corrupt" add content.sha256
+git -C "$tmp/corrupt" commit -qm "test-only corrupt digest"
+git -C "$tmp/corrupt" push -q origin brunch_2027
+if bash scripts/restore-git-state.sh --audit >/dev/null 2>&1; then
+  fail "audit accepted corrupted plaintext digest"
+fi
 echo 'PASS: Git-backed persistent state preserves working-tree state and keeps one reachable snapshot'
