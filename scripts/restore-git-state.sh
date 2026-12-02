@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=state-common.sh
 source "$SCRIPT_DIR/state-common.sh"
 
-PERSIST_ROOT="${PERSIST_ROOT:-/}"
+PERSIST_ROOT="${PERSIST_ROOT:-/home/runner}"
 AUDIT_ONLY=0
 case "${1:-}" in
   "") ;;
@@ -103,10 +103,23 @@ if (( AUDIT_ONLY )); then
 fi
 
 mkdir -p "$PERSIST_ROOT"
-tar --zstd --no-same-owner --warning=no-timestamp -xpf "$archive" -C "$PERSIST_ROOT"
+tar --zstd -xpf "$archive" -C "$PERSIST_ROOT"
 
 if [[ "$PERSIST_ROOT" == "/home/runner" ]]; then
   chmod u+rwx /home/runner
+  apt_manifest="$PERSIST_ROOT/.devbox-system-state/apt-packages.txt"
+  if [[ -f "$apt_manifest" ]] && command -v apt-get >/dev/null 2>&1; then
+    mapfile -t extra_pkgs < <(grep -E '^[a-z0-9][a-z0-9.+-]*[a-z0-9]$' "$apt_manifest" | sort -u || true)
+    if (( ${#extra_pkgs[@]} > 0 )); then
+      echo "Reinstalling ${#extra_pkgs[@]} persisted APT package(s)..."
+      if sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq \
+        && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-remove "${extra_pkgs[@]}"; then
+        sudo rm -rf /var/lib/apt/lists/*
+      else
+        echo '::warning::Some persisted APT packages could not be reinstalled automatically.'
+      fi
+    fi
+  fi
 fi
 
 echo 'Persistent Git-backed user state restored successfully.'

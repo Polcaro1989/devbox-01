@@ -5,11 +5,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=state-common.sh
 source "$SCRIPT_DIR/state-common.sh"
 
-PERSIST_ROOT="${PERSIST_ROOT:-/}"
+PERSIST_ROOT="${PERSIST_ROOT:-/home/runner}"
 EXCLUDES_FILE="${PERSIST_EXCLUDES_FILE:-$SCRIPT_DIR/state-excludes.txt}"
 LOCK_FILE="${PERSIST_LOCK_FILE:-/tmp/devbox-git-state.lock}"
 CHUNK_BYTES="${DEVBOX_STATE_CHUNK_BYTES:-90M}"
-MAX_BYTES="${DEVBOX_STATE_MAX_BYTES:-4000000000}"
+MAX_BYTES="${DEVBOX_STATE_MAX_BYTES:-1500000000}"
+APT_BASELINE_FILE="${DEVBOX_APT_BASELINE_FILE:-/tmp/devbox-apt-baseline.txt}"
 
 state_require_env
 state_require_commands
@@ -32,6 +33,18 @@ export GNUPGHOME="$work_dir/gnupg"
 mkdir -m 700 "$GNUPGHOME"
 state_prepare_git_auth "$work_dir"
 remote_url="$(state_remote_url)"
+
+# Capture manually installed APT packages added during the session (delta from runner boot baseline).
+if [[ "$PERSIST_ROOT" == "/home/runner" && -f "$APT_BASELINE_FILE" ]] && command -v apt-mark >/dev/null 2>&1; then
+  state_meta_dir="$PERSIST_ROOT/.devbox-system-state"
+  apt_delta="$(comm -23 <(apt-mark showmanual | sort -u) <(sort -u "$APT_BASELINE_FILE") | grep -E '^[a-z0-9][a-z0-9.+-]*[a-z0-9]$' || true)"
+  if [[ -n "$apt_delta" ]]; then
+    mkdir -p "$state_meta_dir"
+    printf '%s\n' "$apt_delta" > "$state_meta_dir/apt-packages.txt"
+  elif [[ -f "$state_meta_dir/apt-packages.txt" ]]; then
+    rm -f "$state_meta_dir/apt-packages.txt"
+  fi
+fi
 
 archive="$work_dir/snapshot.tar.zst"
 encrypted="$work_dir/snapshot.tar.zst.gpg"

@@ -56,6 +56,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends zstd gnupg
           sudo rm -rf /var/lib/apt/lists/*
+          apt-mark showmanual | sort -u > /tmp/devbox-apt-baseline.txt
 
       - name: Restore persistent user state
         run: bash scripts/restore-git-state.sh
