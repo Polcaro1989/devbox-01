@@ -60,5 +60,30 @@ jobs:
       - name: Validate Bash syntax
         run: bash -n scripts/start-actions-server.sh
 
-      - name: Start local SSH stack
-        run: bash scripts/start-actions-server.sh
+      - name: Reject multiline credential before system changes
+        run: |
+          if SSH_PASSWORD=$'fake-ci-password\ninvalid-line' bash scripts/start-actions-server.sh; then
+            echo 'Multiline credential unexpectedly accepted' >&2
+            exit 1
+          fi
+      - name: Start local SSH stack and verify password authentication
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends sshpass
+          export SSH_PASSWORD='ci-only-fake:!@#%&*()[]{}=+_~?;,-.Aa09'
+          bash scripts/start-actions-server.sh
+          known_hosts=$(mktemp)
+          trap 'rm -f "$known_hosts"' EXIT
+          printf '[127.0.0.1]:2222 %s\n' "$(sudo cat /etc/ssh/ssh_host_ed25519_key.pub)" > "$known_hosts"
+          ssh_args=(-p 2222 -o ConnectTimeout=5 -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$known_hosts" -o HostKeyAlgorithms=ssh-ed25519 -o PreferredAuthentications=password -o PubkeyAuthentication=no -o NumberOfPasswordPrompts=1)
+          actual=$(SSHPASS="$SSH_PASSWORD" sshpass -e ssh "${ssh_args[@]}" runner@127.0.0.1 whoami)
+          test "$actual" = runner
+          echo 'PASS: correct fixture password authenticates on loopback'
+          if SSHPASS='ci-only-wrong-password' sshpass -e ssh "${ssh_args[@]}" runner@127.0.0.1 true; then
+            echo 'Wrong password accepted' >&2; exit 1
+          else
+            test "$?" -eq 5
+          fi
+          echo 'PASS: incorrect password rejected'
+          sudo /usr/sbin/sshd -T -f "$RUNNER_TEMP/actions-server/sshd_config" | grep -Fx 'permitrootlogin no'
+          echo 'PASS: root login prohibited by effective configuration'

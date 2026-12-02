@@ -6,6 +6,12 @@ if [[ -z "${SSH_PASSWORD:-}" ]]; then
   exit 1
 fi
 
+# chpasswd accepts one account/password pair per line; reject line delimiters.
+if [[ "$SSH_PASSWORD" == *$'\n'* || "$SSH_PASSWORD" == *$'\r'* ]]; then
+  echo 'SSH_PASSWORD must be a single line without CR or LF' >&2
+  exit 1
+fi
+
 export DEBIAN_FRONTEND=noninteractive
 RUNTIME_DIR="${RUNNER_TEMP:-/tmp}/actions-server"
 mkdir -p "$RUNTIME_DIR"
