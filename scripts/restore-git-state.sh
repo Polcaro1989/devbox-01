@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=state-common.sh
 source "$SCRIPT_DIR/state-common.sh"
 
-PERSIST_ROOT="${PERSIST_ROOT:-/home/runner}"
+PERSIST_ROOT="${PERSIST_ROOT:-/}"
 AUDIT_ONLY=0
 case "${1:-}" in
   "") ;;
@@ -103,7 +103,7 @@ if (( AUDIT_ONLY )); then
 fi
 
 mkdir -p "$PERSIST_ROOT"
-tar --zstd -xpf "$archive" -C "$PERSIST_ROOT"
+tar --zstd --no-same-owner --warning=no-timestamp -xpf "$archive" -C "$PERSIST_ROOT"
 
 if [[ "$PERSIST_ROOT" == "/home/runner" ]]; then
   chmod u+rwx /home/runner

@@ -5,11 +5,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=state-common.sh
 source "$SCRIPT_DIR/state-common.sh"
 
-PERSIST_ROOT="${PERSIST_ROOT:-/home/runner}"
+PERSIST_ROOT="${PERSIST_ROOT:-/}"
 EXCLUDES_FILE="${PERSIST_EXCLUDES_FILE:-$SCRIPT_DIR/state-excludes.txt}"
 LOCK_FILE="${PERSIST_LOCK_FILE:-/tmp/devbox-git-state.lock}"
 CHUNK_BYTES="${DEVBOX_STATE_CHUNK_BYTES:-90M}"
-MAX_BYTES="${DEVBOX_STATE_MAX_BYTES:-1500000000}"
+MAX_BYTES="${DEVBOX_STATE_MAX_BYTES:-4000000000}"
 
 state_require_env
 state_require_commands

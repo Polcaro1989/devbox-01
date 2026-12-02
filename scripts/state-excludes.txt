@@ -1,5 +1,18 @@
+# Pseudo-filesystems and volatile/system runtime paths
+dev
+proc
+sys
+run
+tmp
+mnt
+media
+lost+found
+
 # GitHub Actions runtime checkout and transient credentials
 work
+_work
+_actions
+_temp
 
 # Rebuildable caches and toolchains installed by the workflow
 .cache
@@ -8,6 +21,10 @@ work
 .nvm
 .dotnet-actions
 .local/share/Trash
+/opt/hostedtoolcache
+/var/cache
+/var/lib/apt/lists
+/var/tmp
 
 # Common rebuildable project dependencies/output
 node_modules
@@ -16,6 +33,9 @@ venv
 .next
 __pycache__
 .pytest_cache
+bin
+obj
+dist
 
 # Desktop/editor trash and noise
 .DS_Store

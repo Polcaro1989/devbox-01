@@ -197,7 +197,7 @@ if grep -Fq 'https://x-access-token:' "$STATE_COMMON"; then
 fi
 
 STATE_SAVE=scripts/save-git-state.sh
-for text in 'flock -w 300' 'tar --zstd' 'gpg --batch' 'sha256sum' 'split -b' 'checkout -q --orphan' 'push -q --force' 'manifest.sha256' 'content.sha256' '1500000000'; do
+for text in 'flock -w 300' 'tar --zstd' 'gpg --batch' 'sha256sum' 'split -b' 'checkout -q --orphan' 'push -q --force' 'manifest.sha256' 'content.sha256' '4000000000'; do
   require_literal "$STATE_SAVE" "$text"
 done
 verify_line=$(grep -nF -- '--decrypt "$encrypted"' "$STATE_SAVE" | head -n1 | cut -d: -f1 || true)
