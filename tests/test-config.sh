@@ -19,6 +19,41 @@ require_literal() {
   grep -Fq -- "$text" "$file" || fail "$file is missing required text: $text"
 }
 
+# Regression guard: workflows that publish artifacts require explicit security review.
+validate_workflows() (
+  shopt -s nullglob
+  local workflow
+  for workflow in "$1"/*.yml "$1"/*.yaml; do
+    case "${workflow##*/}" in
+      actions-desktop.yml|ci.yml) ;;
+      *) return 1 ;;
+    esac
+    if grep -Eiq 'actions/upload-artifact|backup-export|export secrets' "$workflow"; then
+      return 1
+    fi
+  done
+  [[ -f "$1/actions-desktop.yml" && -f "$1/ci.yml" ]]
+)
+
+# Positive and negative fixtures exercise the guard without accessing any secrets.
+(
+  fixture="$(mktemp -d)"
+  trap 'rm -rf "$fixture"' EXIT
+  printf 'name: Actions Server\n' > "$fixture/actions-desktop.yml"
+  printf 'name: CI\n' > "$fixture/ci.yml"
+  validate_workflows "$fixture" || fail 'approved workflow fixture rejected'
+  touch "$fixture/backup-export.yml"
+  if validate_workflows "$fixture"; then
+    fail 'unexpected workflow fixture was accepted'
+  fi
+  rm "$fixture/backup-export.yml"
+  printf 'uses: actions/upload-artifact@v4\n' >> "$fixture/actions-desktop.yml"
+  if validate_workflows "$fixture"; then
+    fail 'artifact publishing fixture was accepted'
+  fi
+)
+validate_workflows .github/workflows || fail 'unexpected workflow or unreviewed artifact publication'
+
 for file in \
   Dockerfile docker-compose.yml entrypoint.sh \
   scripts/verify-toolchain.sh scripts/install-host.sh \
