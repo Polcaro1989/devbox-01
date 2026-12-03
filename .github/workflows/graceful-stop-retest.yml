@@ -1,0 +1,45 @@
+name: Graceful Stop Retest
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/graceful-stop-retest.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  stop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SSH_PASSWORD: ${{ secrets.DESKTOP_PASSWORD }}
+    steps:
+      - name: Connect private Tailscale network
+        uses: tailscale/github-action@v4
+        with:
+          authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
+          hostname: devbox-graceful-stop-${{ github.run_id }}
+
+      - name: Install SSH client helper
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends sshpass
+
+      - name: Authorize temporary test key and request graceful stop
+        env:
+          TARGET_IP: 100.97.15.111
+          TEMP_PUBLIC_KEY: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICIEt7RfmhvTVtViBJkc9ZMXroNaWDpYL7QbdWT15H2x devbox-live-test-temporary
+        run: |
+          set -euo pipefail
+          test -n "${SSH_PASSWORD:-}"
+          test -n "${TEMP_PUBLIC_KEY:-}"
+          export SSHPASS="$SSH_PASSWORD"
+          sshpass -e ssh \
+            -o ConnectTimeout=15 \
+            -o StrictHostKeyChecking=accept-new \
+            -o PreferredAuthentications=password \
+            -o PubkeyAuthentication=no \
+            runner@"$TARGET_IP" \
+            "set -e; mkdir -p ~/.ssh; chmod 700 ~/.ssh; touch ~/.ssh/authorized_keys; grep -Fqx '$TEMP_PUBLIC_KEY' ~/.ssh/authorized_keys || printf '%s\\n' '$TEMP_PUBLIC_KEY' >> ~/.ssh/authorized_keys; chmod 600 ~/.ssh/authorized_keys; touch /tmp/devbox-stop-requested; test -f /tmp/devbox-stop-requested; echo GRACEFUL_STOP_REQUESTED"
