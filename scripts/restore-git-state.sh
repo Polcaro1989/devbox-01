@@ -26,37 +26,59 @@ export GNUPGHOME="$work_dir/gnupg"
 mkdir -m 700 "$GNUPGHOME"
 state_prepare_git_auth "$work_dir"
 remote_url="$(state_remote_url)"
-repo_dir="$work_dir/repo"
-mkdir -p "$repo_dir"
-git -C "$repo_dir" init -q
-git -C "$repo_dir" remote add origin "$remote_url"
 
-if state_probe_branch "$repo_dir"; then
-  :
-else
-  status=$?
-  if [[ "$status" -eq 2 ]]; then
-    if (( AUDIT_ONLY )); then
-      echo "Audit failed: no snapshot exists." >&2
-      exit 1
-    fi
-    echo 'No persistent state branch found; starting with a fresh user state.'
-    exit 0
+payload_dir="$work_dir/payload"
+mkdir -p "$payload_dir"
+snapshot_commit="release:$STATE_RELEASE_TAG"
+
+loaded_from_release=0
+if [[ "$STATE_BACKEND" != "git" ]] && state_has_gh_api; then
+  set +e
+  state_fetch_release_to_dir "$payload_dir"
+  rel_status=$?
+  set -e
+  if [[ "$rel_status" -eq 0 ]]; then
+    loaded_from_release=1
+  elif [[ "$rel_status" -ne 2 ]]; then
+    exit "$rel_status"
   fi
-  exit "$status"
 fi
 
-git -C "$repo_dir" fetch -q --depth=1 origin "refs/heads/$STATE_BRANCH"
-git -C "$repo_dir" checkout -q --detach FETCH_HEAD
+if (( loaded_from_release == 0 )); then
+  repo_dir="$work_dir/repo"
+  mkdir -p "$repo_dir"
+  git -C "$repo_dir" init -q
+  git -C "$repo_dir" remote add origin "$remote_url"
 
-[[ -f "$repo_dir/manifest.sha256" && -f "$repo_dir/content.sha256" ]] || { echo 'Persistent state manifest is missing.' >&2; exit 1; }
-compgen -G "$repo_dir/state.part-*" >/dev/null || { echo 'Persistent state chunks are missing.' >&2; exit 1; }
+  if state_probe_branch "$repo_dir"; then
+    :
+  else
+    status=$?
+    if [[ "$status" -eq 2 ]]; then
+      if (( AUDIT_ONLY )); then
+        echo "Audit failed: no snapshot exists." >&2
+        exit 1
+      fi
+      echo 'No persistent state branch or release found; starting with a fresh user state.'
+      exit 0
+    fi
+    exit "$status"
+  fi
+
+  git -C "$repo_dir" fetch -q --depth=1 origin "refs/heads/$STATE_BRANCH"
+  git -C "$repo_dir" checkout -q --detach FETCH_HEAD
+  cp -a "$repo_dir"/. "$payload_dir"/
+  snapshot_commit="$(git -C "$repo_dir" rev-parse HEAD)"
+fi
+
+[[ -f "$payload_dir/manifest.sha256" && -f "$payload_dir/content.sha256" ]] || { echo 'Persistent state manifest is missing.' >&2; exit 1; }
+compgen -G "$payload_dir/state.part-*" >/dev/null || { echo 'Persistent state chunks are missing.' >&2; exit 1; }
 
 encrypted="$work_dir/snapshot.tar.zst.gpg"
 archive="$work_dir/snapshot.tar.zst"
 passfile="$work_dir/passphrase"
 
-cat "$repo_dir"/state.part-* > "$encrypted"
+cat "$payload_dir"/state.part-* > "$encrypted"
 verify_digest() {
   local manifest="$1" file="$2" expected name actual
   read -r expected name < "$manifest"
@@ -64,7 +86,7 @@ verify_digest() {
   actual="$(sha256sum "$file")"
   [[ "${actual%% *}" == "$expected" ]]
 }
-verify_digest "$repo_dir/manifest.sha256" "$encrypted" || { echo "Encrypted archive SHA-256 verification failed." >&2; exit 1; }
+verify_digest "$payload_dir/manifest.sha256" "$encrypted" || { echo "Encrypted archive SHA-256 verification failed." >&2; exit 1; }
 echo "PASS: encrypted archive SHA-256 verified"
 
 state_write_passphrase_file "$passfile"
@@ -72,7 +94,7 @@ gpg --batch --yes --pinentry-mode loopback \
   --passphrase-file "$passfile" \
   --output "$archive" \
   --decrypt "$encrypted" >/dev/null 2>&1
-verify_digest "$repo_dir/content.sha256" "$archive" || { echo "Decrypted archive SHA-256 verification failed." >&2; exit 1; }
+verify_digest "$payload_dir/content.sha256" "$archive" || { echo "Decrypted archive SHA-256 verification failed." >&2; exit 1; }
 echo "PASS: decrypted archive SHA-256 verified"
 
 # Reject absolute paths and parent traversal before extraction.
@@ -98,7 +120,7 @@ if (( AUDIT_ONLY )); then
     echo "Audit failed: extracted archive member differs." >&2; exit 1
   fi
   entries="$(tar --zstd --quoting-style=escape -tf "$archive" | wc -l)"
-  printf "PASS: isolated archive comparison; entries=%s; encrypted_bytes=%s; snapshot_commit=%s\n" "$entries" "$(stat -c %s "$encrypted")" "$(git -C "$repo_dir" rev-parse HEAD)"
+  printf "PASS: isolated archive comparison; entries=%s; encrypted_bytes=%s; snapshot_commit=%s\n" "$entries" "$(( $(stat -c %s "$encrypted") ))" "$snapshot_commit"
   exit 0
 fi
 
@@ -107,19 +129,38 @@ tar --zstd -xpf "$archive" -C "$PERSIST_ROOT"
 
 if [[ "$PERSIST_ROOT" == "/home/runner" ]]; then
   chmod u+rwx /home/runner
-  apt_manifest="$PERSIST_ROOT/.devbox-system-state/apt-packages.txt"
-  if [[ -f "$apt_manifest" ]] && command -v apt-get >/dev/null 2>&1; then
-    mapfile -t extra_pkgs < <(grep -E '^[a-z0-9][a-z0-9.+-]*[a-z0-9]$' "$apt_manifest" | sort -u || true)
-    if (( ${#extra_pkgs[@]} > 0 )); then
-      echo "Reinstalling ${#extra_pkgs[@]} persisted APT package(s)..."
-      if sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq \
-        && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-remove "${extra_pkgs[@]}"; then
-        sudo rm -rf /var/lib/apt/lists/*
-      else
-        echo '::warning::Some persisted APT packages could not be reinstalled automatically.'
+  sys_state_dir="$PERSIST_ROOT/.devbox-system-state"
+
+  if command -v sudo >/dev/null 2>&1; then
+    if compgen -G "$sys_state_dir/apt-sources/*" >/dev/null 2>&1; then
+      sudo mkdir -p /etc/apt/sources.list.d /etc/apt/keyrings
+      for src_file in "$sys_state_dir/apt-sources"/*; do
+        base="$(basename "$src_file")"
+        case "$base" in
+          *.list|*.sources) sudo cp -a "$src_file" "/etc/apt/sources.list.d/$base" ;;
+          *) sudo cp -a "$src_file" "/etc/apt/keyrings/$base" ;;
+        esac
+      done
+    fi
+
+    if [[ -f "$sys_state_dir/apt-packages.txt" ]] && command -v apt-get >/dev/null 2>&1; then
+      mapfile -t extra_pkgs < <(grep -E '^[a-z0-9][a-z0-9.+-]*[a-z0-9]$' "$sys_state_dir/apt-packages.txt" | sort -u || true)
+      if (( ${#extra_pkgs[@]} > 0 )); then
+        echo "Reinstalling ${#extra_pkgs[@]} persisted APT package(s)..."
+        if sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq \
+          && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-remove "${extra_pkgs[@]}"; then
+          sudo rm -rf /var/lib/apt/lists/*
+        else
+          echo '::warning::Some persisted APT packages could not be reinstalled automatically.'
+        fi
       fi
+    fi
+
+    if [[ -f "$sys_state_dir/system-delta.tar.zst" ]]; then
+      echo "Restoring persisted system delta files..."
+      sudo tar --zstd -xpf "$sys_state_dir/system-delta.tar.zst" -C /
     fi
   fi
 fi
 
-echo 'Persistent Git-backed user state restored successfully.'
+echo 'Persistent machine state restored successfully.'

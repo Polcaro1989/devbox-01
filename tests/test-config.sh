@@ -112,6 +112,7 @@ require_literal "$WORKFLOW" 'DEVBOX_STATE_REPO: Polcaro1989/Repository-'
 require_literal "$WORKFLOW" 'DEVBOX_STATE_TOKEN: ${{ secrets.DEVBOX_STATE_TOKEN }}'
 require_literal "$WORKFLOW" 'DEVBOX_STATE_PASSWORD: ${{ secrets.DEVBOX_STATE_PASSWORD }}'
 require_literal "$WORKFLOW" 'DEVBOX_STATE_BRANCH: brunch_2027'
+require_literal "$WORKFLOW" 'DEVBOX_STATE_BACKEND: auto'
 require_literal "$WORKFLOW" 'persist-credentials: false'
 require_literal "$WORKFLOW" 'uses: tailscale/github-action@v4'
 require_literal "$WORKFLOW" 'authkey: ${{ secrets.TAILSCALE_AUTHKEY }}'
@@ -189,7 +190,7 @@ for forbidden in Xvfb xfce4 noVNC novnc x11vnc websockify ttyd nginx cloudflared
 done
 
 STATE_COMMON=scripts/state-common.sh
-for text in 'DEVBOX_STATE_TOKEN' 'DEVBOX_STATE_PASSWORD' 'GIT_ASKPASS' 'x-access-token' 'DEVBOX_STATE_REMOTE_URL' 'ls-remote --exit-code'; do
+for text in 'DEVBOX_STATE_TOKEN' 'DEVBOX_STATE_PASSWORD' 'GIT_ASKPASS' 'x-access-token' 'DEVBOX_STATE_REMOTE_URL' 'ls-remote --exit-code' 'state_publish_release_from_dir' 'state_fetch_release_to_dir'; do
   require_literal "$STATE_COMMON" "$text"
 done
 if grep -Fq 'https://x-access-token:' "$STATE_COMMON"; then
@@ -197,7 +198,7 @@ if grep -Fq 'https://x-access-token:' "$STATE_COMMON"; then
 fi
 
 STATE_SAVE=scripts/save-git-state.sh
-for text in 'flock -w 300' 'tar --zstd' 'gpg --batch' 'sha256sum' 'split -b' 'checkout -q --orphan' 'push -q --force' 'manifest.sha256' 'content.sha256' '1500000000'; do
+for text in 'flock -w 300' 'tar --zstd' 'gpg --batch' 'sha256sum' 'split -b' 'checkout -q --orphan' 'push -q --force' 'manifest.sha256' 'content.sha256' '2100000000' 'system-delta.tar.zst' 'apt-packages.txt'; do
   require_literal "$STATE_SAVE" "$text"
 done
 verify_line=$(grep -nF -- '--decrypt "$encrypted"' "$STATE_SAVE" | head -n1 | cut -d: -f1 || true)
@@ -207,7 +208,7 @@ if [[ -z "$verify_line" || -z "$push_line" ]] || ! (( verify_line < push_line ))
 fi
 
 STATE_RESTORE=scripts/restore-git-state.sh
-for text in 'manifest.sha256' 'content.sha256' 'verify_digest "$repo_dir/manifest.sha256" "$encrypted"' 'verify_digest "$repo_dir/content.sha256" "$archive"' 'sha256sum "$file"' 'gpg --batch' 'tar --zstd -tf' 'tar --zstd -xpf' 'tar --zstd --compare' 'No persistent state branch found'; do
+for text in 'manifest.sha256' 'content.sha256' 'verify_digest "$payload_dir/manifest.sha256" "$encrypted"' 'verify_digest "$payload_dir/content.sha256" "$archive"' 'sha256sum "$file"' 'gpg --batch' 'tar --zstd -tf' 'tar --zstd -xpf' 'tar --zstd --compare' 'system-delta.tar.zst' 'No persistent state branch or release found'; do
   require_literal "$STATE_RESTORE" "$text"
 done
 
@@ -217,7 +218,7 @@ for text in 'DEVBOX_CHECKPOINT_SECONDS:-900' 'DEVBOX_SESSION_SECONDS:-19200' "sa
 done
 
 EXCLUDES=scripts/state-excludes.txt
-for text in 'work' '.cache' '.nvm' '.dotnet-actions' 'node_modules'; do
+for text in 'work' '.nvm' '.dotnet-actions' 'node_modules'; do
   require_literal "$EXCLUDES" "$text"
 done
 if grep -Eq '(^|/)\.git($|/)' "$EXCLUDES"; then
@@ -246,4 +247,4 @@ if grep -R --exclude='test-config.sh' -E '(github_pat_[A-Za-z0-9_]{20,}|ghp_[A-Z
   fail 'a concrete GitHub token appears to be committed'
 fi
 
-echo 'PASS: Actions Server SSH and Git-backed persistence configuration contract satisfied'
+echo 'PASS: Actions Server SSH and Git/Release-backed persistence configuration contract satisfied'

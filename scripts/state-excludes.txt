@@ -5,7 +5,6 @@ _actions
 _temp
 
 # Rebuildable caches and toolchains installed by the workflow
-.cache
 .npm
 .nuget/packages
 .nvm
