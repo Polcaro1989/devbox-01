@@ -20,20 +20,17 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-
       - name: Install SSH helper
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends sshpass
-
       - name: Join Tailscale
         uses: tailscale/github-action@v4
         with:
           authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
           hostname: devbox-status-${{ github.run_id }}
           ping: ${{ env.TARGET_HOST }}
-
-      - name: Read checkpoint phase
+      - name: Diagnose checkpoint
         shell: bash
         run: |
           set -euo pipefail
@@ -41,17 +38,29 @@ jobs:
           opts=(-o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new -o PreferredAuthentications=password -o PubkeyAuthentication=no -o NumberOfPasswordPrompts=1)
           sshpass -e ssh "${opts[@]}" runner@"$TARGET_HOST" '
             set -e
-            echo "=== CHECKPOINT_PROCESSES ==="
-            ps -eo pid,etime,comm,args --sort=pid |
-              grep -E "save-git-state|docker-engine-state|tar |zstd|gpg|split|release_store.py|curl" |
-              grep -v grep |
-              sed -E "s#(DEVBOX_STATE_TOKEN|DEVBOX_STATE_PASSWORD|SSH_PASSWORD)=[^ ]+#\1=***#g" || true
-            echo "=== SAVE_STAGING ==="
-            du -sh /tmp/devbox-state-save.* 2>/dev/null || true
-            find /tmp/devbox-state-save.* -maxdepth 2 -type f -printf "%p %s bytes\n" 2>/dev/null | sed -n "1,80p"
-            echo "=== DOCKER_ENGINE_STATE ==="
-            du -sh "$HOME/.devbox-system-state/docker-engine" 2>/dev/null || true
-            find "$HOME/.devbox-system-state/docker-engine" -maxdepth 1 -type f -printf "%f %s bytes\n" 2>/dev/null | sort
+            echo "=== SAVE_PIDS ==="
+            pgrep -af "bash scripts/save-git-state.sh" || true
+            for pid in $(pgrep -f "bash scripts/save-git-state.sh" || true); do
+              echo "--- PID $pid ---"
+              ps -o pid,ppid,stat,etime,wchan:32,comm,args -p "$pid"
+              echo -n "wchan="; cat "/proc/$pid/wchan" 2>/dev/null || true; echo
+              echo "children:"
+              ps --ppid "$pid" -o pid,ppid,stat,etime,wchan:32,comm,args || true
+              command -v pstree >/dev/null && pstree -ap "$pid" | sed -n "1,120p" || true
+            done
+            echo "=== LOCK ==="
+            command -v lslocks >/dev/null && lslocks | grep -E "devbox-git-state|PID|COMMAND" || true
+            echo "=== STAGING ==="
+            for d in /tmp/devbox-state-save.*; do
+              test -d "$d" || continue
+              echo "--- $d ---"
+              du -sh "$d"
+              du -h --max-depth=2 "$d" 2>/dev/null | sort -h | tail -n 30
+              find "$d" -maxdepth 1 -type f -printf "%f %s bytes\n" | sort
+            done
+            echo "=== SYSTEM STATE ==="
+            du -sh "$HOME/.devbox-system-state" 2>/dev/null || true
+            du -h --max-depth=3 "$HOME/.devbox-system-state" 2>/dev/null | sort -h | tail -n 30
             echo "=== DISK ==="
             df -h /
           '
