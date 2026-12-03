@@ -140,3 +140,36 @@ jobs:
           DEVBOX_STATE_TOKEN: ${{ secrets.DEVBOX_STATE_TOKEN }}
           DEVBOX_STATE_PASSWORD: ${{ secrets.DEVBOX_STATE_PASSWORD }}
         run: bash scripts/restore-git-state.sh --audit
+
+  inspect-active-save:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[inspect-save]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Join tailnet
+        uses: tailscale/github-action@v4
+        with:
+          authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
+          hostname: devbox-save-inspector-${{ github.run_id }}
+
+      - name: Inspect active checkpoint
+        env:
+          SSHPASS: ${{ secrets.DESKTOP_PASSWORD }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends jq sshpass
+          ip="$(tailscale status --json | jq -r '.Peer[] | select(.HostName == "devbox-47155886012" and .Online == true) | .TailscaleIPs[0]' | head -n1)"
+          test -n "$ip"
+          sshpass -e ssh -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new -o PreferredAuthentications=password -o PubkeyAuthentication=no runner@"$ip" '
+            echo "=== CHECKPOINT PROCESSES ===";
+            ps -eo pid,ppid,etime,stat,cmd | grep -E "devbox-state-save|save-git-state|docker-engine-state|tar|zstd|gpg|release_store|state.part" | grep -v grep || true;
+            echo "=== WORK DIRS ===";
+            sudo du -sh /tmp/devbox-state-save.* 2>/dev/null || true;
+            sudo find /tmp/devbox-state-save.* -maxdepth 2 -type f -printf "%p %s bytes\n" 2>/dev/null | sort | tail -n 40 || true;
+            echo "=== SYSTEM STATE ===";
+            du -sh ~/.devbox-system-state 2>/dev/null || true;
+            find ~/.devbox-system-state -maxdepth 3 -type f -printf "%p %s bytes\n" 2>/dev/null | sort || true;
+            echo "=== DISK ===";
+            df -h /;
+          '
