@@ -51,8 +51,9 @@ jobs:
       - name: Verify graceful session shutdown
         run: bash tests/test-session-shutdown.sh
 
-      - name: Docker project checkpoint and database recovery
+      - name: Docker persistence regression
         run: |
+          bash tests/test-docker-engine-state.sh
           bash tests/test-docker-project-state.sh
           bash tests/test-docker-databases.sh
 

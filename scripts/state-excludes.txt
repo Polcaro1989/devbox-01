@@ -1,26 +1,8 @@
-# GitHub Actions runtime checkout and transient credentials
-work
-_work
-_actions
-_temp
+# GitHub Actions runtime directories at the persistent-root top level only
+./work
+./_work
+./_actions
+./_temp
 
-# Rebuildable caches and toolchains installed by the workflow
-.npm
-.nuget/packages
-.nvm
-.dotnet-actions
-.local/share/Trash
-
-# Common rebuildable project dependencies/output
-node_modules
-.venv
-venv
-.next
-__pycache__
-.pytest_cache
-obj
-dist
-
-# Desktop/editor trash and noise
-.DS_Store
-Thumbs.db
+# User trash only; project files/caches/toolchains are part of machine state
+./.local/share/Trash

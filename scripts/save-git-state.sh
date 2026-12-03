@@ -12,6 +12,7 @@ CHUNK_BYTES="${DEVBOX_STATE_CHUNK_BYTES:-90M}"
 MAX_BYTES="${DEVBOX_STATE_MAX_BYTES:-2100000000}"
 APT_BASELINE_FILE="${DEVBOX_APT_BASELINE_FILE:-/tmp/devbox-apt-baseline.txt}"
 BOOT_MARKER_FILE="${DEVBOX_BOOT_MARKER_FILE:-/tmp/devbox-boot.marker}"
+SERVICE_BASELINE_FILE="${DEVBOX_SERVICE_BASELINE_FILE:-/tmp/devbox-service-baseline.txt}"
 
 state_require_env
 state_require_commands
@@ -50,7 +51,18 @@ if [[ "$PERSIST_ROOT" == "/home/runner" ]] && command -v sudo >/dev/null 2>&1; t
     fi
   fi
 
-  # 2. Capture third-party APT sources/keyrings if added.
+  # 2. Capture services started during the session (base runner services are reconstructed normally).
+  if [[ -f "$SERVICE_BASELINE_FILE" ]] && command -v systemctl >/dev/null 2>&1; then
+    current_services="$(systemctl list-units --type=service --state=running --no-legend --no-pager 2>/dev/null | awk '{print $1}' | sort -u)"
+    service_delta="$(comm -23 <(printf '%s\n' "$current_services") <(sort -u "$SERVICE_BASELINE_FILE") | grep -Ev '^(docker|containerd|tailscaled|ssh|sshd)\.service$' || true)"
+    if [[ -n "$service_delta" ]]; then
+      printf '%s\n' "$service_delta" > "$state_meta_dir/active-services.txt"
+    else
+      rm -f "$state_meta_dir/active-services.txt"
+    fi
+  fi
+
+  # 3. Capture third-party APT sources/keyrings if added.
   mkdir -p "$state_meta_dir/apt-sources"
   if [[ -d /etc/apt/sources.list.d ]]; then
     find /etc/apt/sources.list.d -maxdepth 2 -type f \( -name '*.list' -o -name '*.sources' \) 2>/dev/null | while read -r sf; do
@@ -64,15 +76,10 @@ if [[ "$PERSIST_ROOT" == "/home/runner" ]] && command -v sudo >/dev/null 2>&1; t
     cp -a /etc/apt/keyrings/. "$state_meta_dir/apt-sources/" 2>/dev/null || true
   fi
 
-  # 3. Capture system files/dirs created or modified since boot marker across /usr/local, /opt, /etc, /root, /var/lib.
+  # 4. Capture the complete persistent system overlay. The fresh runner supplies kernel/runtime pseudo-filesystems; user/admin state is restored from this archive.
   sys_stage="$work_dir/sys-stage"
   mkdir -p "$sys_stage"
-  find_args=()
-  if [[ -f "$BOOT_MARKER_FILE" ]]; then
-    find_args=(-newer "$BOOT_MARKER_FILE")
-  fi
-
-  for sys_dir in /usr/local /opt /etc /root /var/lib/postgresql /var/lib/mysql /var/lib/redis; do
+  for sys_dir in /usr/local /opt /etc /root /srv /var/local /var/spool/cron /var/lib; do
     [[ -d "$sys_dir" ]] || continue
     while IFS= read -r -d '' item; do
       rel="${item#/}"
@@ -82,6 +89,8 @@ if [[ "$PERSIST_ROOT" == "/home/runner" ]] && command -v sudo >/dev/null 2>&1; t
         etc/sudoers*|etc/shadow*|etc/gshadow*|etc/passwd*|etc/group*) continue ;;
         etc/ssh/ssh_host_*|etc/ca-certificates*|etc/ssl/certs*) continue ;;
         usr/local/lib/android|usr/local/lib/android/*|usr/local/.ghcup|usr/local/.ghcup/*) continue ;;
+        var/lib/docker|var/lib/docker/*|var/lib/containerd|var/lib/containerd/*) continue ;;
+        var/lib/apt|var/lib/apt/*|var/lib/dpkg|var/lib/dpkg/*) continue ;;
       esac
       if [[ -L "$item" ]]; then
         mkdir -p "$sys_stage/$(dirname "$rel")"
@@ -90,7 +99,7 @@ if [[ "$PERSIST_ROOT" == "/home/runner" ]] && command -v sudo >/dev/null 2>&1; t
         mkdir -p "$sys_stage/$(dirname "$rel")"
         cp -a "$item" "$sys_stage/$rel" 2>/dev/null || true
       fi
-    done < <(sudo find "$sys_dir" "${find_args[@]}" \( -type f -o -type l \) -print0 2>/dev/null || true)
+    done < <(sudo find "$sys_dir" \( -type f -o -type l \) -print0 2>/dev/null || true)
   done
 
   if compgen -G "$sys_stage/*" >/dev/null 2>&1; then
@@ -102,7 +111,12 @@ if [[ "$PERSIST_ROOT" == "/home/runner" ]] && command -v sudo >/dev/null 2>&1; t
   fi
 fi
 
-if [[ -e "$PERSIST_ROOT/.config/devbox/docker-projects.tsv" || -e "$PERSIST_ROOT/.devbox-docker-state" ]]; then
+full_docker_state="${DEVBOX_FULL_DOCKER_STATE:-auto}"
+if [[ ( "$full_docker_state" == "1" || ( "$full_docker_state" == "auto" && "$PERSIST_ROOT" == "/home/runner" ) ) ]] && command -v docker >/dev/null 2>&1; then
+  mkdir -p "$PERSIST_ROOT/.devbox-system-state/docker-engine"
+  bash "$SCRIPT_DIR/docker-engine-state.sh" save "$PERSIST_ROOT/.devbox-system-state/docker-engine"
+elif [[ -e "$PERSIST_ROOT/.config/devbox/docker-projects.tsv" || -e "$PERSIST_ROOT/.devbox-docker-state" ]]; then
+  # Backward-compatible synthetic/legacy tests only. Real Actions runners use the full engine snapshot above.
   python3 "$SCRIPT_DIR/docker-project-state.py" save "$PERSIST_ROOT"
 fi
 
@@ -115,7 +129,7 @@ mkdir -p "$publish_dir"
 
 echo "Creating persistent-state archive from $PERSIST_ROOT ..."
 tar -I 'zstd -T0 -9' -cpf "$archive" \
-  --exclude-from="$EXCLUDES_FILE" \
+  --anchored --exclude-from="$EXCLUDES_FILE" \
   -C "$PERSIST_ROOT" .
 
 content_hash="$(sha256sum "$archive" | awk '{print $1}')"

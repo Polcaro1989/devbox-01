@@ -61,6 +61,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends zstd gnupg curl python3
           sudo rm -rf /var/lib/apt/lists/*
           apt-mark showmanual | sort -u > /tmp/devbox-apt-baseline.txt
+          systemctl list-units --type=service --state=running --no-legend --no-pager | awk '{print $1}' | sort -u > /tmp/devbox-service-baseline.txt
           touch /tmp/devbox-boot.marker
 
       - name: Restore persistent user state

@@ -1,0 +1,175 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+mode="${1:?save or restore required}"
+state_dir="${2:?state directory required}"
+machine_root="${DEVBOX_MACHINE_ROOT:-/}"
+service_control="${DEVBOX_DOCKER_SERVICE_CONTROL:-1}"
+stop_timeout="${DEVBOX_DOCKER_STOP_TIMEOUT:-120}"
+
+run_root() {
+  if [[ "$machine_root" == "/" && "$(id -u)" -ne 0 ]]; then
+    sudo "$@"
+  else
+    "$@"
+  fi
+}
+
+service_is_active() {
+  local unit="$1"
+  if [[ "$service_control" == "1" ]] && command -v systemctl >/dev/null 2>&1; then
+    systemctl is-active --quiet "$unit"
+  else
+    return 1
+  fi
+}
+
+wait_for_docker() {
+  [[ "$service_control" == "1" ]] || return 0
+  local i
+  for i in $(seq 1 60); do
+    docker info >/dev/null 2>&1 && return 0
+    sleep 1
+  done
+  echo 'Docker daemon did not become ready.' >&2
+  return 1
+}
+
+stop_engine() {
+  [[ "$service_control" == "1" ]] || return 0
+  command -v systemctl >/dev/null 2>&1 || return 0
+  run_root systemctl stop docker.service docker.socket 2>/dev/null || true
+  run_root systemctl stop containerd.service 2>/dev/null || true
+}
+
+start_engine() {
+  local docker_active="$1" containerd_active="$2"
+  [[ "$service_control" == "1" ]] || return 0
+  command -v systemctl >/dev/null 2>&1 || return 0
+  if [[ "$containerd_active" == "1" || "$docker_active" == "1" ]]; then
+    run_root systemctl start containerd.service 2>/dev/null || true
+  fi
+  if [[ "$docker_active" == "1" ]]; then
+    run_root systemctl start docker.service
+    wait_for_docker
+  fi
+}
+
+restart_previously_running() {
+  local file="$1"
+  [[ "$service_control" == "1" && -s "$file" ]] || return 0
+  while IFS= read -r name; do
+    [[ -n "$name" ]] || continue
+    docker start "$name" >/dev/null
+  done < "$file"
+}
+
+relative_paths=(
+  "var/lib/docker"
+  "var/lib/containerd"
+  "etc/docker"
+  "etc/containerd"
+)
+
+case "$mode" in
+  save)
+    mkdir -p "$state_dir"
+    docker_active=0
+    containerd_active=0
+    service_is_active docker.service && docker_active=1 || true
+    service_is_active containerd.service && containerd_active=1 || true
+
+    running_file="$state_dir/running-containers.txt"
+    forced_file="$state_dir/forced-containers.txt"
+    : > "$running_file"
+    : > "$forced_file"
+    if [[ "$docker_active" == "1" ]] && command -v docker >/dev/null 2>&1; then
+      docker ps --format '{{.Names}}' > "$running_file"
+      mapfile -t running_ids < <(docker ps -q)
+      if (( ${#running_ids[@]} > 0 )); then
+        docker stop --time "$stop_timeout" "${running_ids[@]}" >/dev/null
+        for id in "${running_ids[@]}"; do
+          code="$(docker inspect --format '{{.State.ExitCode}}' "$id")"
+          if [[ "$code" == "137" ]]; then
+            docker inspect --format '{{.Name}}' "$id" | sed 's#^/##' >> "$forced_file"
+          fi
+        done
+        if [[ -s "$forced_file" ]]; then
+          echo '::warning::Some containers required forced termination before Docker checkpoint; crash recovery may run on restore:' >&2
+          sed 's/^/::warning::  - /' "$forced_file" >&2
+        fi
+      fi
+    fi
+
+    stop_engine
+    cleanup_save() {
+      start_engine "$docker_active" "$containerd_active" >/dev/null 2>&1 || true
+      restart_previously_running "$running_file" >/dev/null 2>&1 || true
+    }
+    trap cleanup_save EXIT
+
+    present=()
+    for rel in "${relative_paths[@]}"; do
+      [[ -e "$machine_root/$rel" ]] && present+=("$rel")
+    done
+
+    printf 'docker_active=%s\ncontainerd_active=%s\n' "$docker_active" "$containerd_active" > "$state_dir/services.env"
+
+    tmp="$state_dir/engine.tar.zst.tmp"
+    archive="$state_dir/engine.tar.zst"
+    rm -f "$tmp"
+    if (( ${#present[@]} > 0 )); then
+      run_root tar --zstd --acls --xattrs --numeric-owner -cpf "$tmp" -C "$machine_root" "${present[@]}"
+    else
+      tar --zstd -cpf "$tmp" --files-from /dev/null
+    fi
+    run_root chown "$(id -u):$(id -g)" "$tmp" 2>/dev/null || true
+    mv "$tmp" "$archive"
+    (cd "$state_dir" && sha256sum engine.tar.zst > engine.sha256)
+
+    start_engine "$docker_active" "$containerd_active"
+    restart_previously_running "$running_file"
+    trap - EXIT
+    echo 'PASS: Docker/containerd engine state saved'
+    ;;
+  restore)
+    [[ -f "$state_dir/engine.tar.zst" && -f "$state_dir/engine.sha256" ]] || {
+      echo 'Docker engine snapshot is missing.' >&2
+      exit 1
+    }
+    (cd "$state_dir" && sha256sum -c engine.sha256)
+
+    docker_active=0
+    containerd_active=0
+    if [[ -f "$state_dir/services.env" ]]; then
+      while IFS='=' read -r key value; do
+        case "$key" in
+          docker_active) [[ "$value" =~ ^[01]$ ]] && docker_active="$value" ;;
+          containerd_active) [[ "$value" =~ ^[01]$ ]] && containerd_active="$value" ;;
+        esac
+      done < "$state_dir/services.env"
+    fi
+
+    stop_engine
+    cleanup_restore() {
+      start_engine "$docker_active" "$containerd_active" >/dev/null 2>&1 || true
+    }
+    trap cleanup_restore EXIT
+
+    for rel in "${relative_paths[@]}"; do
+      if tar --zstd -tf "$state_dir/engine.tar.zst" | grep -Eq "^(./)?${rel}(/|$)"; then
+        run_root rm -rf -- "$machine_root/$rel"
+      fi
+    done
+    run_root tar --zstd --acls --xattrs --numeric-owner -xpf "$state_dir/engine.tar.zst" -C "$machine_root"
+
+    start_engine "$docker_active" "$containerd_active"
+    restart_previously_running "$state_dir/running-containers.txt"
+    trap - EXIT
+    echo 'PASS: Docker/containerd engine state restored'
+    ;;
+  *)
+    echo 'Usage: docker-engine-state.sh save|restore STATE_DIR' >&2
+    exit 2
+    ;;
+esac

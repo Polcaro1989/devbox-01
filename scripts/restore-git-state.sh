@@ -156,15 +156,36 @@ if [[ "$PERSIST_ROOT" == "/home/runner" ]]; then
       fi
     fi
 
+    if [[ -f "$sys_state_dir/active-services.txt" ]] && command -v systemctl >/dev/null 2>&1; then
+      mapfile -t persisted_active_services < <(grep -E '^[A-Za-z0-9_.@:-]+\.service$' "$sys_state_dir/active-services.txt" | sort -u || true)
+      for service_name in "${persisted_active_services[@]}"; do
+        sudo systemctl stop "$service_name" 2>/dev/null || true
+      done
+    else
+      persisted_active_services=()
+    fi
+
     if [[ -f "$sys_state_dir/system-delta.tar.zst" ]]; then
-      echo "Restoring persisted system delta files..."
+      echo "Restoring persisted system overlay files..."
       sudo tar --zstd -xpf "$sys_state_dir/system-delta.tar.zst" -C /
     fi
   fi
 fi
 
-if [[ -e "$PERSIST_ROOT/.config/devbox/docker-projects.tsv" || -e "$PERSIST_ROOT/.devbox-docker-state" ]]; then
+if [[ -f "$PERSIST_ROOT/.devbox-system-state/docker-engine/engine.tar.zst" ]]; then
+  bash "$SCRIPT_DIR/docker-engine-state.sh" restore "$PERSIST_ROOT/.devbox-system-state/docker-engine"
+elif [[ -e "$PERSIST_ROOT/.config/devbox/docker-projects.tsv" || -e "$PERSIST_ROOT/.devbox-docker-state" ]]; then
+  # Backward compatibility for snapshots created before full-engine persistence.
   python3 "$SCRIPT_DIR/docker-project-state.py" restore "$PERSIST_ROOT"
 fi
+
+if [[ "$PERSIST_ROOT" == "/home/runner" && ${#persisted_active_services[@]:-0} -gt 0 ]] && command -v systemctl >/dev/null 2>&1; then
+  for service_name in "${persisted_active_services[@]}"; do
+    sudo systemctl start "$service_name" 2>/dev/null || echo "::warning::Could not restart persisted service $service_name"
+  done
+fi
+
+# Remove stale remote-IDE runtime locks while preserving the installed server, extensions and data.
+rm -f "$PERSIST_ROOT/.antigravity-ide-server"/.*.pid "$PERSIST_ROOT/.antigravity-ide-server"/.*.token "$PERSIST_ROOT/.antigravity-ide-server"/.*.log "$PERSIST_ROOT/.antigravity-ide-server/.installation_lock" 2>/dev/null || true
 
 echo 'Persistent machine state restored successfully.'

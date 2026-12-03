@@ -38,6 +38,13 @@ ln -s tracked.txt "$fixture/projects/demo/tracked-link"
 printf '#!/usr/bin/env bash\necho ok\n' > "$fixture/projects/demo/run.sh"
 chmod 755 "$fixture/projects/demo/run.sh"
 printf 'remove me\n' > "$fixture/obsolete.txt"
+mkdir -p "$fixture/projects/demo/dist" "$fixture/projects/demo/node_modules/pkg" "$fixture/projects/demo/.venv/bin" "$fixture/.antigravity-ide-server/bin/runtime/node_modules/cookie"
+printf 'dist-must-persist\n' > "$fixture/projects/demo/dist/app.js"
+printf 'node-module-must-persist\n' > "$fixture/projects/demo/node_modules/pkg/index.js"
+printf 'venv-must-persist\n' > "$fixture/projects/demo/.venv/bin/python-fixture"
+printf 'cookie-runtime-must-persist\n' > "$fixture/.antigravity-ide-server/bin/runtime/node_modules/cookie/index.js"
+mkdir -p "$fixture/.npm"
+printf 'root-cache-may-be-rebuilt\n' > "$fixture/.npm/cache.txt"
 mkdir -p "$fixture/.config/devbox"
 printf 'setting=true\n' > "$fixture/.config/devbox/settings.conf"
 
@@ -90,6 +97,11 @@ bash scripts/restore-git-state.sh
 [[ -L "$restored/projects/demo/tracked-link" ]] || fail 'symlink was not preserved'
 [[ "$(readlink "$restored/projects/demo/tracked-link")" == 'tracked.txt' ]] || fail 'symlink target changed'
 [[ -f "$restored/.config/devbox/settings.conf" ]] || fail 'user configuration was not restored'
+[[ "$(cat "$restored/projects/demo/dist/app.js")" == 'dist-must-persist' ]] || fail 'nested dist directory was incorrectly excluded'
+[[ "$(cat "$restored/projects/demo/node_modules/pkg/index.js")" == 'node-module-must-persist' ]] || fail 'nested node_modules directory was incorrectly excluded'
+[[ "$(cat "$restored/projects/demo/.venv/bin/python-fixture")" == 'venv-must-persist' ]] || fail 'nested .venv directory was incorrectly excluded'
+[[ "$(cat "$restored/.antigravity-ide-server/bin/runtime/node_modules/cookie/index.js")" == 'cookie-runtime-must-persist' ]] || fail 'Antigravity runtime dependency was incorrectly excluded'
+[[ "$(cat "$restored/.npm/cache.txt")" == 'root-cache-may-be-rebuilt' ]] || fail 'root user cache was not preserved in full-state mode'
 
 status="$(git -C "$restored/projects/demo" status --porcelain)"
 printf '%s\n' "$status" | grep -Fq 'A  staged.txt' || fail 'staged Git state was not preserved'

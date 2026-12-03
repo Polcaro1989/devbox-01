@@ -59,8 +59,8 @@ for file in \
   scripts/verify-toolchain.sh scripts/install-host.sh \
   scripts/setup-actions-toolchain.sh scripts/cleanup-runner.sh scripts/start-actions-server.sh \
   scripts/state-common.sh scripts/save-git-state.sh scripts/restore-git-state.sh \
-  scripts/state-session-loop.sh scripts/state-excludes.txt \
-  tests/test-git-state.sh \
+  scripts/state-session-loop.sh scripts/state-excludes.txt scripts/docker-engine-state.sh \
+  tests/test-git-state.sh tests/test-docker-engine-state.sh \
   .github/workflows/actions-desktop.yml .github/workflows/ci.yml \
   .env.example .gitignore .dockerignore; do
   require_file "$file"
@@ -223,9 +223,27 @@ require_literal "$WORKFLOW" 'DEVBOX_SESSION_STARTED_AT='
 require_literal "$WORKFLOW" 'Final persistent state save'
 
 EXCLUDES=scripts/state-excludes.txt
-for text in 'work' '.nvm' '.dotnet-actions' 'node_modules'; do
+for text in './work' './_work' './_actions' './_temp'; do
   require_literal "$EXCLUDES" "$text"
 done
+for forbidden in node_modules dist .venv .nvm .dotnet-actions; do
+  if grep -Fxq "$forbidden" "$EXCLUDES" || grep -Fxq "./$forbidden" "$EXCLUDES"; then
+    fail "full-state mode must not exclude persistent user path: $forbidden"
+  fi
+done
+require_literal "$STATE_SAVE" '--anchored --exclude-from="$EXCLUDES_FILE"'
+require_literal "$STATE_SAVE" 'docker-engine-state.sh" save'
+require_literal "$STATE_SAVE" 'DEVBOX_FULL_DOCKER_STATE'
+require_literal "$STATE_SAVE" 'active-services.txt'
+require_literal "$STATE_SAVE" 'for sys_dir in /usr/local /opt /etc /root /srv /var/local /var/spool/cron /var/lib'
+require_literal "$STATE_RESTORE" 'persisted_active_services'
+require_literal "$WORKFLOW" '/tmp/devbox-service-baseline.txt'
+require_literal "$STATE_RESTORE" 'docker-engine-state.sh" restore'
+require_literal "$STATE_RESTORE" '.devbox-system-state/docker-engine/engine.tar.zst'
+require_literal scripts/docker-engine-state.sh 'running-containers.txt'
+require_literal scripts/docker-engine-state.sh 'forced-containers.txt'
+require_literal scripts/docker-engine-state.sh 'DEVBOX_DOCKER_STOP_TIMEOUT:-120'
+require_literal scripts/docker-engine-state.sh 'restart_previously_running'
 if grep -Eq '(^|/)\.git($|/)' "$EXCLUDES"; then
   fail '.git directories must not be excluded from persistent state'
 fi
@@ -238,6 +256,7 @@ require_literal "$CI" 'TAILSCALE_IP: 127.0.0.1'
 require_literal "$CI" 'SSH_PORT: 2222'
 require_literal "$CI" 'bash scripts/start-actions-server.sh'
 require_literal "$CI" 'bash tests/test-git-state.sh'
+require_literal "$CI" 'bash tests/test-docker-engine-state.sh'
 if grep -Fq 'desktop-smoke:' "$CI"; then
   fail 'CI must use the SSH server smoke test instead of the old desktop smoke test'
 fi
