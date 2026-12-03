@@ -48,6 +48,9 @@ jobs:
           cp "$source_dir"/{state.bundle,expected.sha256,source.boot} "$target_dir/"
           bash tests/test-cross-runner-recovery.sh restore "$target_dir"
 
+      - name: Verify graceful session shutdown
+        run: bash tests/test-session-shutdown.sh
+
       - name: Docker project checkpoint and database recovery
         run: |
           bash tests/test-docker-project-state.sh
