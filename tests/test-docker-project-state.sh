@@ -23,12 +23,14 @@ services:
   app:
     image: $image
     network_mode: none
+    init: true
     command: ["sleep","300"]
     volumes:
       - data:/data
   stopped:
     image: $image
     network_mode: none
+    init: true
     command: ["sleep","300"]
 volumes:
   data: {}
