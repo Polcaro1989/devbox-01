@@ -29,6 +29,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Record job start time
+        run: echo "DEVBOX_SESSION_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+
       - name: Validate access and persistence secrets
         shell: bash
         run: |
@@ -82,11 +85,13 @@ jobs:
           echo "SSH: ssh -p ${SSH_PORT} runner@${SSH_HOST}"
           echo 'Username: runner'
           echo 'Password: use the existing DESKTOP_PASSWORD repository secret.'
-          echo 'Persistent state: encrypted private Git repository / GitHub Release, checkpoint every 15 minutes.'
+          echo 'Persistent state: encrypted final save only; no periodic checkpoints.'
           echo 'Connect your computer to the same Tailscale network first.'
+          echo 'To stop gracefully, run: touch /tmp/devbox-stop-requested'
+          rm -f /tmp/devbox-stop-requested
           touch /tmp/devbox-session-ready
 
-      - name: Keep session alive with persistent checkpoints
+      - name: Keep session alive until graceful stop or planned deadline
         run: bash scripts/state-session-loop.sh
 
       - name: Final persistent state save
