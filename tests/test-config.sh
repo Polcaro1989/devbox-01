@@ -213,9 +213,14 @@ for text in 'manifest.sha256' 'content.sha256' 'verify_digest "$payload_dir/mani
 done
 
 STATE_LOOP=scripts/state-session-loop.sh
-for text in 'DEVBOX_CHECKPOINT_SECONDS:-900' 'DEVBOX_SESSION_SECONDS:-19200' "save_checkpoint 'periodic'" "save_checkpoint 'final'" 'trap on_signal INT TERM'; do
+for text in 'DEVBOX_SESSION_SECONDS:-18000' '/tmp/devbox-stop-requested' 'trap on_signal INT TERM'; do
   require_literal "$STATE_LOOP" "$text"
 done
+if grep -Eq 'save-git-state\.sh|save_checkpoint' "$STATE_LOOP"; then
+  fail 'session loop must not publish periodic or duplicate backups'
+fi
+require_literal "$WORKFLOW" 'DEVBOX_SESSION_STARTED_AT='
+require_literal "$WORKFLOW" 'Final persistent state save'
 
 EXCLUDES=scripts/state-excludes.txt
 for text in 'work' '.nvm' '.dotnet-actions' 'node_modules'; do
