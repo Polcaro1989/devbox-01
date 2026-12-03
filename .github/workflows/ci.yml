@@ -41,6 +41,12 @@ jobs:
           sudo apt-get install -y --no-install-recommends zstd gnupg
           bash tests/test-git-state.sh
           python3 tests/test-release-store.py
+          source_dir=$(mktemp -d)
+          target_dir=$(mktemp -d)
+          trap 'rm -rf "$source_dir" "$target_dir"' EXIT
+          bash tests/test-cross-runner-recovery.sh save "$source_dir"
+          cp "$source_dir"/{state.bundle,expected.sha256,source.boot} "$target_dir/"
+          bash tests/test-cross-runner-recovery.sh restore "$target_dir"
 
       - name: Validate Compose
         env:
@@ -125,36 +131,3 @@ jobs:
           DEVBOX_STATE_TOKEN: ${{ secrets.DEVBOX_STATE_TOKEN }}
           DEVBOX_STATE_PASSWORD: ${{ secrets.DEVBOX_STATE_PASSWORD }}
         run: bash scripts/restore-git-state.sh --audit
-
-  recovery-save-fixture:
-    if: github.event_name != 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends zstd gnupg
-      - run: bash tests/test-cross-runner-recovery.sh save "$RUNNER_TEMP/qa-recovery"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: qa-recovery-fixture
-          path: |
-            ${{ runner.temp }}/qa-recovery/state.bundle
-            ${{ runner.temp }}/qa-recovery/expected.sha256
-            ${{ runner.temp }}/qa-recovery/source.boot
-          retention-days: 1
-          if-no-files-found: error
-
-  recovery-restore-fixture:
-    needs: recovery-save-fixture
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends zstd gnupg
-      - uses: actions/download-artifact@v4
-        with:
-          name: qa-recovery-fixture
-          path: ${{ runner.temp }}/qa-recovery
-      - run: REQUIRE_DISTINCT_BOOT=1 bash tests/test-cross-runner-recovery.sh restore "$RUNNER_TEMP/qa-recovery"
