@@ -1,73 +1,40 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CHECKPOINT_SECONDS="${DEVBOX_CHECKPOINT_SECONDS:-900}"
-SESSION_SECONDS="${DEVBOX_SESSION_SECONDS:-19200}"
-final_attempted=0
+# This loop never writes backups. The workflow's final save step owns publication.
+SESSION_SECONDS="${DEVBOX_SESSION_SECONDS:-18000}"
+POLL_SECONDS="${DEVBOX_STOP_POLL_SECONDS:-5}"
+STOP_FILE="${DEVBOX_STOP_FILE:-/tmp/devbox-stop-requested}"
+started_at="${DEVBOX_SESSION_STARTED_AT:-$(date +%s)}"
 
-[[ "$CHECKPOINT_SECONDS" =~ ^[0-9]+$ ]] && (( CHECKPOINT_SECONDS > 0 )) || {
-  echo 'DEVBOX_CHECKPOINT_SECONDS must be a positive integer.' >&2
-  exit 1
-}
-[[ "$SESSION_SECONDS" =~ ^[0-9]+$ ]] && (( SESSION_SECONDS > 0 )) || {
-  echo 'DEVBOX_SESSION_SECONDS must be a positive integer.' >&2
-  exit 1
-}
-
-save_checkpoint() {
-  local label="$1"
-  echo "Saving persistent state checkpoint: $label"
-  if bash "$SCRIPT_DIR/save-git-state.sh"; then
-    echo "Persistent state checkpoint completed: $label"
-    return 0
-  fi
-  echo "::warning::Persistent state checkpoint failed: $label. The previous valid remote state was not intentionally replaced."
-  return 1
-}
-
-final_save() {
-  if (( final_attempted == 1 )); then
-    return 0
-  fi
-  final_attempted=1
-  save_checkpoint 'final'
-}
-
+for value in "$SESSION_SECONDS" "$POLL_SECONDS" "$started_at"; do
+  [[ "$value" =~ ^[1-9][0-9]{0,9}$ ]] || {
+    echo 'Invalid session timing configuration.' >&2
+    exit 1
+  }
+done
+deadline=$(( started_at + SESSION_SECONDS ))
 on_signal() {
-  echo 'Session loop received a termination signal; attempting one final state save.'
-  final_save || true
+  echo 'Session received a termination signal. Final save is best effort on cancellation.'
   exit 130
 }
 trap on_signal INT TERM
 
-started_at="$(date +%s)"
-deadline=$(( started_at + SESSION_SECONDS ))
-next_checkpoint=$(( started_at + CHECKPOINT_SECONDS ))
-
-echo "Actions Server session is active with ${CHECKPOINT_SECONDS}s state checkpoints."
-echo "Session loop will stop after approximately ${SESSION_SECONDS}s so the workflow has time to save before timeout."
-
+echo 'Session active. No periodic checkpoints.'
+echo 'Final save begins on a stop request or planned deadline.'
 while true; do
-  now="$(date +%s)"
-  if (( now >= deadline )); then
+  if [[ -f "$STOP_FILE" ]]; then
+    echo 'Graceful stop requested; proceeding to final save.'
     break
   fi
-
-  sleep_for=$(( next_checkpoint - now ))
+  now="$(date +%s)"
   remaining=$(( deadline - now ))
-  if (( sleep_for <= 0 )); then
-    save_checkpoint 'periodic' || true
-    next_checkpoint=$(( $(date +%s) + CHECKPOINT_SECONDS ))
-    continue
+  if (( remaining <= 0 )); then
+    echo 'Planned session deadline reached; proceeding to final save.'
+    break
   fi
-  if (( sleep_for > remaining )); then
-    sleep_for=$remaining
-  fi
-
+  sleep_for="$POLL_SECONDS"
+  if (( sleep_for > remaining )); then sleep_for="$remaining"; fi
   sleep "$sleep_for" &
   wait $!
-
 done
-
-final_save
