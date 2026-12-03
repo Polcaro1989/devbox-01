@@ -30,37 +30,28 @@ jobs:
           authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
           hostname: devbox-status-${{ github.run_id }}
           ping: ${{ env.TARGET_HOST }}
-      - name: Diagnose checkpoint
+      - name: Measure checkpoint
         shell: bash
         run: |
-          set -euo pipefail
           echo "::add-mask::$SSHPASS"
           opts=(-o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new -o PreferredAuthentications=password -o PubkeyAuthentication=no -o NumberOfPasswordPrompts=1)
           sshpass -e ssh "${opts[@]}" runner@"$TARGET_HOST" '
-            set -e
-            echo "=== SAVE_PIDS ==="
-            pgrep -af "bash scripts/save-git-state.sh" || true
-            for pid in $(pgrep -f "bash scripts/save-git-state.sh" || true); do
-              echo "--- PID $pid ---"
-              ps -o pid,ppid,stat,etime,wchan:32,comm,args -p "$pid"
-              echo -n "wchan="; cat "/proc/$pid/wchan" 2>/dev/null || true; echo
-              echo "children:"
-              ps --ppid "$pid" -o pid,ppid,stat,etime,wchan:32,comm,args || true
-              command -v pstree >/dev/null && pstree -ap "$pid" | sed -n "1,120p" || true
-            done
-            echo "=== LOCK ==="
-            command -v lslocks >/dev/null && lslocks | grep -E "devbox-git-state|PID|COMMAND" || true
-            echo "=== STAGING ==="
+            echo "=== SAVE TREE ==="
+            pstree -ap 98638 2>/dev/null | sed -n "1,120p" || true
+            echo "=== KNOWN PIDS ==="
+            ps -o pid,ppid,stat,etime,wchan:28,comm,args -p 98638,245141,245142,245144 2>/dev/null || true
+            echo "=== STAGING TOP ==="
             for d in /tmp/devbox-state-save.*; do
               test -d "$d" || continue
               echo "--- $d ---"
-              du -sh "$d"
-              du -h --max-depth=2 "$d" 2>/dev/null | sort -h | tail -n 30
-              find "$d" -maxdepth 1 -type f -printf "%f %s bytes\n" | sort
+              du -h --max-depth=3 "$d" 2>/dev/null | sort -h | tail -n 60
             done
-            echo "=== SYSTEM STATE ==="
-            du -sh "$HOME/.devbox-system-state" 2>/dev/null || true
-            du -h --max-depth=3 "$HOME/.devbox-system-state" 2>/dev/null | sort -h | tail -n 30
+            echo "=== SOURCE ROOTS ==="
+            sudo du -sh /usr/local /opt /etc /root /srv /var/local /var/spool/cron /var/lib/postgresql /var/lib/mysql /var/lib/redis 2>/dev/null || true
+            echo "=== OPT TOP ==="
+            sudo du -h --max-depth=2 /opt 2>/dev/null | sort -h | tail -n 40
+            echo "=== USR_LOCAL TOP ==="
+            sudo du -h --max-depth=2 /usr/local 2>/dev/null | sort -h | tail -n 40
             echo "=== DISK ==="
             df -h /
           '
