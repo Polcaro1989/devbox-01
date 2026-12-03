@@ -102,6 +102,10 @@ if [[ "$PERSIST_ROOT" == "/home/runner" ]] && command -v sudo >/dev/null 2>&1; t
   fi
 fi
 
+if [[ -e "$PERSIST_ROOT/.config/devbox/docker-projects.tsv" || -e "$PERSIST_ROOT/.devbox-docker-state" ]]; then
+  python3 "$SCRIPT_DIR/docker-project-state.py" save "$PERSIST_ROOT"
+fi
+
 archive="$work_dir/snapshot.tar.zst"
 encrypted="$work_dir/snapshot.tar.zst.gpg"
 verify_archive="$work_dir/verify.tar.zst"

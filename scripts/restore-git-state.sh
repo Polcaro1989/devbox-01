@@ -163,4 +163,8 @@ if [[ "$PERSIST_ROOT" == "/home/runner" ]]; then
   fi
 fi
 
+if [[ -e "$PERSIST_ROOT/.config/devbox/docker-projects.tsv" || -e "$PERSIST_ROOT/.devbox-docker-state" ]]; then
+  python3 "$SCRIPT_DIR/docker-project-state.py" restore "$PERSIST_ROOT"
+fi
+
 echo 'Persistent machine state restored successfully.'
