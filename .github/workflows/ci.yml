@@ -40,6 +40,13 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends zstd gnupg
           bash tests/test-git-state.sh
+          python3 tests/test-release-store.py
+          source_dir=$(mktemp -d)
+          target_dir=$(mktemp -d)
+          trap 'rm -rf "$source_dir" "$target_dir"' EXIT
+          bash tests/test-cross-runner-recovery.sh save "$source_dir"
+          cp "$source_dir"/{state.bundle,expected.sha256,source.boot} "$target_dir/"
+          bash tests/test-cross-runner-recovery.sh restore "$target_dir"
 
       - name: Validate Compose
         env:

@@ -1,0 +1,176 @@
+"""Versioned release assets: commit a new generation only after verified upload."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+REQUIRED = {"content.sha256", "manifest.sha256", "metadata.txt"}
+PART = re.compile(r"state\.part-\d{4}")
+POINTER = re.compile(r"devbox-state-generation:([0-9a-f]{32})")
+
+def payload(name):
+    return name in REQUIRED or PART.fullmatch(name) is not None
+
+def validate(names):
+    names = set(names)
+    if not REQUIRED <= names or not any(PART.fullmatch(n) for n in names):
+        raise ValueError("Incomplete snapshot")
+
+def select(release, assets):
+    body = (release.get("body") or "").strip()
+    pointer = POINTER.fullmatch(body)
+    if body.startswith("devbox-state-generation:") and not pointer:
+        raise ValueError("Invalid generation pointer")
+    prefix = "g" + pointer.group(1) + "-" if pointer else ""
+    result = {}
+    for asset in assets:
+        name = asset["name"]
+        if name.startswith(prefix) and payload(name[len(prefix):]):
+            key = name[len(prefix):]
+            if key in result or asset.get("state") != "uploaded":
+                raise ValueError("Duplicate or incomplete asset")
+            result[key] = asset
+    if not result and not pointer:
+        return {}
+    validate(result)
+    return result
+
+class SafeRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(newurl).scheme != "https":
+            raise ValueError("Non-HTTPS redirect rejected")
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new and urllib.parse.urlsplit(req.full_url).netloc != urllib.parse.urlsplit(newurl).netloc:
+            new.remove_header("Authorization")
+        return new
+
+class Store:
+    def __init__(self, repo, token, tag):
+        if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+            raise ValueError("Invalid repository")
+        self.base = "https://api.github.com/repos/" + repo
+        self.tag = tag
+        self.headers = {"Authorization": "Bearer " + token,
+                        "Accept": "application/vnd.github+json",
+                        "X-GitHub-Api-Version": "2022-11-28"}
+        self.opener = urllib.request.build_opener(SafeRedirect())
+
+    def request(self, url, method="GET", data=None, headers=None):
+        u = urllib.parse.urlsplit(url)
+        if u.scheme != "https" or u.netloc not in {"api.github.com", "uploads.github.com"}:
+            raise ValueError("Unexpected GitHub API host")
+        req = urllib.request.Request(url, data=data, method=method,
+                                     headers={**self.headers, **(headers or {})})
+        return self.opener.open(req, timeout=300)
+
+    def json(self, url, method="GET", obj=None):
+        data = None if obj is None else json.dumps(obj).encode()
+        with self.request(url, method, data, {"Content-Type": "application/json"}) as response:
+            return json.load(response)
+
+    def lookup(self):
+        try:
+            return self.json(self.base + "/releases/tags/" + urllib.parse.quote(self.tag, safe=""))
+        except urllib.error.HTTPError as exc:
+            if exc.code != 404:
+                raise
+            self.json(self.base)  # Inaccessible repository is not an absent release.
+            return None
+
+    def assets(self, release):
+        result = []
+        page = 1
+        while True:
+            batch = self.json(self.base + "/releases/" + str(release["id"]) +
+                              "/assets?per_page=100&page=" + str(page))
+            result.extend(batch)
+            if len(batch) < 100:
+                return result
+            page += 1
+
+    def create(self):
+        return self.json(self.base + "/releases", "POST",
+                         {"tag_name": self.tag, "name": self.tag, "body": "No committed generation yet",
+                          "draft": False, "prerelease": False})
+
+    def upload(self, release, name, path):
+        size = path.stat().st_size
+        with path.open("rb") as f:
+            expected = hashlib.file_digest(f, "sha256").hexdigest()
+        url = release["upload_url"].split("{", 1)[0] + "?" + urllib.parse.urlencode({"name": name})
+        with path.open("rb") as data:
+            with self.request(url, "POST", data, {"Content-Type": "application/octet-stream",
+                                                   "Content-Length": str(size)}) as response:
+                asset = json.load(response)
+        if asset.get("name") != name or asset.get("state") != "uploaded" or asset.get("size") != size:
+            raise ValueError("Upload metadata mismatch")
+        actual = asset.get("digest") or "sha256:" + self.download(asset)
+        if actual != "sha256:" + expected:
+            raise ValueError("Upload digest mismatch")
+
+    def download(self, asset, target=None):
+        sha = hashlib.sha256()
+        size = 0
+        with self.request(asset["url"], headers={"Accept": "application/octet-stream"}) as response:
+            with target.open("wb") if target is not None else open(os.devnull, "wb") as out:
+                while chunk := response.read(1024 * 1024):
+                    size += len(chunk)
+                    sha.update(chunk)
+                    out.write(chunk)
+        if size != asset["size"]:
+            raise ValueError("Download size mismatch")
+        if asset.get("digest") and asset["digest"] != "sha256:" + sha.hexdigest():
+            raise ValueError("Download digest mismatch")
+        return sha.hexdigest()
+
+    def commit(self, release, generation):
+        body = "devbox-state-generation:" + generation
+        updated = self.json(self.base + "/releases/" + str(release["id"]), "PATCH", {"body": body})
+        if updated.get("body") != body:
+            raise ValueError("Generation pointer not confirmed")
+
+def current(store):
+    release = store.lookup()
+    return select(release, store.assets(release)) if release else {}
+
+def publish(store, directory):
+    files = sorted(p for p in directory.iterdir() if p.is_file() and payload(p.name))
+    validate(p.name for p in files)
+    release = store.lookup() or store.create()
+    generation = uuid.uuid4().hex
+    for path in files:
+        store.upload(release, "g" + generation + "-" + path.name, path)
+    candidate = dict(release, body="devbox-state-generation:" + generation)
+    staged = select(candidate, store.assets(release))
+    if set(staged) != {p.name for p in files}:
+        raise ValueError("Staged generation incomplete")
+    store.commit(release, generation)
+
+def main():
+    command, tag, directory = sys.argv[1:4]
+    store = Store(os.environ["DEVBOX_STATE_REPO"], os.environ["DEVBOX_STATE_TOKEN"], tag)
+    if command == "publish":
+        publish(store, Path(directory))
+    else:
+        assets = current(store)
+        if not assets:
+            return 2
+        if command == "fetch":
+            for name, asset in assets.items():
+                store.download(asset, Path(directory) / name)
+        elif command != "exists":
+            raise ValueError("Unknown command")
+    return 0
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, KeyError) as exc:
+        print("Release operation failed: " + str(exc), file=sys.stderr)
+        sys.exit(1)
