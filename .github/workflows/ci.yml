@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  actions: write
 
 jobs:
   build-and-verify:
@@ -140,3 +141,26 @@ jobs:
           DEVBOX_STATE_TOKEN: ${{ secrets.DEVBOX_STATE_TOKEN }}
           DEVBOX_STATE_PASSWORD: ${{ secrets.DEVBOX_STATE_PASSWORD }}
         run: bash scripts/restore-git-state.sh --audit
+
+  persistence-handoff:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[restart-devbox]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Join private Tailscale network
+        uses: tailscale/github-action@v4
+        with:
+          authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
+          hostname: devbox-handoff-${{ github.run_id }}
+
+      - name: Graceful persistence handoff
+        env:
+          SSH_PASSWORD: ${{ secrets.DESKTOP_PASSWORD }}
+          DEVBOX_HOST: 100.116.145.109
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/persistence-handoff.sh
