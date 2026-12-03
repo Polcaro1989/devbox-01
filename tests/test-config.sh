@@ -237,6 +237,18 @@ require_literal "$STATE_SAVE" 'DEVBOX_FULL_DOCKER_STATE'
 require_literal "$STATE_SAVE" 'active-services.txt'
 require_literal "$STATE_SAVE" 'for sys_dir in /usr/local /opt /etc /root /srv /var/local /var/spool/cron /var/lib'
 require_literal "$STATE_RESTORE" 'persisted_active_services'
+require_literal "$STATE_RESTORE" 'persisted_active_services=()'
+require_literal "$STATE_RESTORE" '${#persisted_active_services[@]}'
+if grep -Fq '${#persisted_active_services[@]:-' "$STATE_RESTORE"; then
+  fail 'array length expansion must not use default-value syntax'
+fi
+(
+  set -u
+  persisted_active_services=()
+  (( ${#persisted_active_services[@]} == 0 )) || fail 'empty service array length regression'
+  persisted_active_services=(mysql.service)
+  (( ${#persisted_active_services[@]} == 1 )) || fail 'populated service array length regression'
+)
 require_literal "$WORKFLOW" '/tmp/devbox-service-baseline.txt'
 require_literal "$STATE_RESTORE" 'docker-engine-state.sh" restore'
 require_literal "$STATE_RESTORE" '.devbox-system-state/docker-engine/engine.tar.zst'
