@@ -40,6 +40,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends zstd gnupg
           bash tests/test-git-state.sh
+          python3 tests/test-release-store.py
 
       - name: Validate Compose
         env:
