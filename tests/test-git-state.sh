@@ -57,6 +57,11 @@ rm "$fixture/obsolete.txt"
 printf 'latest\n' > "$fixture/latest-only.txt"
 bash scripts/save-git-state.sh
 
+first_unchanged="$(git --git-dir="$bare_repo" rev-parse refs/heads/devbox-state)"
+bash scripts/save-git-state.sh
+[[ "$(git --git-dir="$bare_repo" rev-parse refs/heads/devbox-state)" == "$first_unchanged" ]] || fail 'unchanged snapshot was republished'
+echo 'PASS: unchanged save retains exact commit'
+
 commit_count="$(git --git-dir="$bare_repo" rev-list --count refs/heads/devbox-state)"
 [[ "$commit_count" == '1' ]] || fail "state branch must have exactly one reachable commit, got $commit_count"
 if git --git-dir="$bare_repo" cat-file -p refs/heads/devbox-state | grep -q '^parent '; then
