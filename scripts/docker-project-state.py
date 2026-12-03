@@ -99,6 +99,11 @@ def volume_check(project, name, existing):
             if item["Config"]["Labels"].get("com.docker.compose.project") != project:
                 raise ValueError("Volume shared with another project")
 
+def ensure_helper():
+    if subprocess.run(["docker", "image", "inspect", HELPER], stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL).returncode:
+        docker("pull", HELPER, stdout=subprocess.DEVNULL)
+
 def helper(name, read_only, *args, **kwargs):
     mount = "type=volume,source=" + name + ",target=/data,volume-nocopy"
     if read_only:
@@ -114,7 +119,7 @@ def save(root):
             raise ValueError("Docker registry is empty but prior checkpoint exists; review before removing it")
         return
     docker("info", capture=True)
-    docker("pull", HELPER, stdout=subprocess.DEVNULL)
+    ensure_helper()
     existing = set(docker("volume", "ls", "-q", capture=True).split())
     plans = []
     for project, relative in projects.items():
@@ -158,7 +163,9 @@ def save(root):
                 docker("image", "save", "-o", str(folder / "images.tar"), *images)
             try:
                 if running:
-                    docker("stop", *running)
+                    docker("stop", "--timeout", "60", *running)
+                    if any(c["State"].get("ExitCode") == 137 for c in json_docker("inspect", *running)):
+                        raise ValueError("Forced container shutdown; checkpoint aborted")
                 for name in volumes:
                     with (folder / (name + ".tar")).open("wb") as out:
                         helper(name, True, "-cpf", "-", "-C", "/data", ".", stdout=out)
@@ -212,7 +219,7 @@ def restore(root):
             if not file.is_file() or file.is_symlink():
                 raise ValueError("Missing Docker backup member")
         plans.append((entry, cfg, folder))
-    docker("pull", HELPER, stdout=subprocess.DEVNULL)
+    ensure_helper()
     for entry, cfg, folder in plans:
         project, relative = entry["project"], entry["compose"]
         docker("image", "load", "-i", str(folder / "images.tar"))
