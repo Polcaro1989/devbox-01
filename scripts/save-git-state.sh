@@ -144,13 +144,20 @@ tar --zstd -tf "$verify_archive" >/dev/null
 encrypted_size="$(stat -c '%s' "$encrypted")"
 use_release=0
 if [[ "$STATE_BACKEND" == "release" ]]; then
+  state_has_gh_api || { echo 'Release backend requires authenticated repository access.' >&2; exit 1; }
   use_release=1
-elif [[ "$STATE_BACKEND" == "auto" && "$encrypted_size" -gt 1400000000 ]] && state_has_gh_api; then
-  use_release=1
+elif [[ "$STATE_BACKEND" == "auto" ]] && state_has_gh_api; then
+  if state_release_exists; then
+    use_release=1
+  else
+    status=$?
+    [[ "$status" == 2 ]] || exit "$status"
+    if (( encrypted_size > 1400000000 )); then use_release=1; fi
+  fi
 fi
 
 if (( use_release == 0 )) && (( encrypted_size > MAX_BYTES )); then
-  if state_has_gh_api; then
+  if [[ "$STATE_BACKEND" == "auto" ]] && state_has_gh_api; then
     use_release=1
   else
     echo "Persistent state is too large for the configured Git safety limit: ${encrypted_size} bytes > ${MAX_BYTES} bytes." >&2
@@ -171,6 +178,9 @@ if (( use_release == 1 )) && state_has_gh_api; then
         exit 0
       fi
     fi
+  else
+    status=$?
+    [[ "$status" == 2 ]] || exit "$status"
   fi
 else
   probe_repo="$work_dir/probe"
