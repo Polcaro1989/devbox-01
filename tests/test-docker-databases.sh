@@ -24,6 +24,13 @@ services:
       POSTGRES_PASSWORD: qa-fixture-only
     volumes:
       - data:/var/lib/postgresql/data
+  mysql:
+    image: mysql:8.4
+    network_mode: none
+    environment:
+      MYSQL_ROOT_PASSWORD: qa-fixture-only
+    volumes:
+      - mysql:/var/lib/mysql
   cache:
     image: redis:7-alpine
     network_mode: none
@@ -33,12 +40,14 @@ services:
 volumes:
   data: {}
   cache: {}
+  mysql: {}
 EOF
 ready() {
   local folder="$1"
-  for i in $(seq 1 45); do
+  for i in $(seq 1 90); do
     if docker compose -p "$p" -f "$folder/compose.yaml" exec -T db pg_isready -U postgres >/dev/null 2>&1 &&
-       docker compose -p "$p" -f "$folder/compose.yaml" exec -T cache redis-cli ping 2>/dev/null | grep -qx PONG; then
+       docker compose -p "$p" -f "$folder/compose.yaml" exec -T cache redis-cli ping 2>/dev/null | grep -qx PONG &&
+       docker compose -p "$p" -f "$folder/compose.yaml" exec -T mysql mysql -uroot -pqa-fixture-only -Nse 'SELECT 1' >/dev/null 2>&1; then
       return 0
     fi
     sleep 1
@@ -49,6 +58,7 @@ docker compose -p "$p" -f "$d/source/compose.yaml" up -d
 ready "$d/source"
 docker compose -p "$p" -f "$d/source/compose.yaml" exec -T db psql -U postgres -v ON_ERROR_STOP=1 -c "CREATE TABLE qa_items(id int PRIMARY KEY, label text); INSERT INTO qa_items VALUES (1,'alpha'),(2,'beta');"
 docker compose -p "$p" -f "$d/source/compose.yaml" exec -T cache redis-cli SET qa:item redis-fixture
+docker compose -p "$p" -f "$d/source/compose.yaml" exec -T mysql mysql -uroot -pqa-fixture-only -e "CREATE DATABASE qa; CREATE TABLE qa.items(id INT PRIMARY KEY,label VARCHAR(20)); INSERT INTO qa.items VALUES (1,'alpha'),(2,'beta');"
 git init -q --bare "$d/state.git"
 export DEVBOX_STATE_REMOTE_URL="$d/state.git"
 export DEVBOX_STATE_PASSWORD=qa-only-database-fixture
@@ -64,4 +74,6 @@ rows="$(docker compose -p "$p" -f "$d/restored/compose.yaml" exec -T db psql -U 
 value="$(docker compose -p "$p" -f "$d/restored/compose.yaml" exec -T cache redis-cli GET qa:item)"
 test "$rows" = alpha,beta
 test "$value" = redis-fixture
-echo 'PASS: PostgreSQL rows and Redis key restored automatically from named volumes'
+mysql_rows="$(docker compose -p "$p" -f "$d/restored/compose.yaml" exec -T mysql mysql -uroot -pqa-fixture-only -Nse "SELECT GROUP_CONCAT(label ORDER BY id) FROM qa.items")"
+test "$mysql_rows" = alpha,beta
+echo 'PASS: PostgreSQL rows, MySQL rows and Redis key restored automatically from named volumes'
