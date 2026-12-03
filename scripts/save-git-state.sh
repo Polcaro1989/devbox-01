@@ -110,7 +110,7 @@ publish_dir="$work_dir/publish"
 mkdir -p "$publish_dir"
 
 echo "Creating persistent-state archive from $PERSIST_ROOT ..."
-tar --zstd -cpf "$archive" \
+tar -I 'zstd -T0 -9' -cpf "$archive" \
   --exclude-from="$EXCLUDES_FILE" \
   -C "$PERSIST_ROOT" .
 
