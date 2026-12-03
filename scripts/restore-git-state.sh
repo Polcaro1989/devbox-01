@@ -6,6 +6,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/state-common.sh"
 
 PERSIST_ROOT="${PERSIST_ROOT:-/home/runner}"
+persisted_active_services=()
 AUDIT_ONLY=0
 case "${1:-}" in
   "") ;;
@@ -179,7 +180,7 @@ elif [[ -e "$PERSIST_ROOT/.config/devbox/docker-projects.tsv" || -e "$PERSIST_RO
   python3 "$SCRIPT_DIR/docker-project-state.py" restore "$PERSIST_ROOT"
 fi
 
-if [[ "$PERSIST_ROOT" == "/home/runner" && ${#persisted_active_services[@]:-0} -gt 0 ]] && command -v systemctl >/dev/null 2>&1; then
+if [[ "$PERSIST_ROOT" == "/home/runner" ]] && (( ${#persisted_active_services[@]} > 0 )) && command -v systemctl >/dev/null 2>&1; then
   for service_name in "${persisted_active_services[@]}"; do
     sudo systemctl start "$service_name" 2>/dev/null || echo "::warning::Could not restart persisted service $service_name"
   done
