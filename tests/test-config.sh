@@ -207,6 +207,37 @@ for text in \
   '/usr/local/bin/node' \
   '/usr/local/lib/node_modules' \
   '/usr/bin/composer' \
+  '/home/runner/.dotnet' \
+  '/home/runner/.rustup' \
+  '/home/runner/.cargo' \
+  '/home/runner/.nvm' \
+  '/home/runner/.composer' \
+  '/usr/local/n' \
+  '/usr/local/share/powershell' \
+  '/opt/microsoft/powershell' \
+  '/opt/microsoft/msedge' \
+  '/opt/google/chrome' \
+  '/usr/local/share/chromium' \
+  '/opt/az' \
+  '/usr/local/aws-cli' \
+  '/usr/local/aws-sam-cli' \
+  '/opt/pipx' \
+  '/opt/pipx_bin' \
+  '/usr/local/share/vcpkg' \
+  '/usr/local/share/cmake-4.5' \
+  '/usr/local/bin/helm' \
+  '/usr/local/bin/minikube' \
+  '/usr/local/bin/kind' \
+  '/usr/local/bin/kustomize' \
+  '/usr/local/bin/packer' \
+  '/usr/local/bin/bicep' \
+  '/usr/local/bin/azcopy' \
+  '/usr/local/bin/stack' \
+  '/usr/local/bin/phpunit' \
+  '/usr/share/apache-maven-*' \
+  '/usr/share/gradle-*' \
+  '/usr/bin/mvn' \
+  '/usr/bin/gradle' \
   'apt-get purge -y' \
   'python3-pip' \
   'python3-venv' \
@@ -215,6 +246,9 @@ for text in \
   'apt-get clean'
 do
   require_literal "$CLEANUP" "$text"
+done
+for runtime_marker in 'azure-cli$' 'google-cloud-cli$' 'google-chrome-stable$' 'microsoft-edge-stable$' 'kubectl$' 'gh$' 'firefox$' 'gcc$' 'g\+\+$' 'clang-[0-9]+$' 'llvm-[0-9]+$' 'make$' 'maven$' 'gradle$' 'podman$' 'buildah$' 'skopeo$' 'mysql-client$' 'mysql-server$' 'postgresql-[0-9]+$' 'git-lfs$' 'git-ftp$'; do
+  require_literal "$CLEANUP" "$runtime_marker"
 done
 for protected in '/usr/bin/python3' '/usr/bin/docker' '/usr/bin/git' '/usr/local/bin/tailscale'; do
   if grep -Fq "rm -rf -- $protected" "$CLEANUP"; then
