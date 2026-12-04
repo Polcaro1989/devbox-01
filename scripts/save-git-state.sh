@@ -11,7 +11,6 @@ LOCK_FILE="${PERSIST_LOCK_FILE:-/tmp/devbox-git-state.lock}"
 CHUNK_BYTES="${DEVBOX_STATE_CHUNK_BYTES:-90M}"
 MAX_BYTES="${DEVBOX_STATE_MAX_BYTES:-2100000000}"
 APT_BASELINE_FILE="${DEVBOX_APT_BASELINE_FILE:-/tmp/devbox-apt-baseline.txt}"
-BOOT_MARKER_FILE="${DEVBOX_BOOT_MARKER_FILE:-/tmp/devbox-boot.marker}"
 SERVICE_BASELINE_FILE="${DEVBOX_SERVICE_BASELINE_FILE:-/tmp/devbox-service-baseline.txt}"
 
 state_require_env
@@ -36,7 +35,6 @@ mkdir -m 700 "$GNUPGHOME"
 state_prepare_git_auth "$work_dir"
 remote_url="$(state_remote_url)"
 
-sys_delta_archive=""
 if [[ "$PERSIST_ROOT" == "/home/runner" ]] && command -v sudo >/dev/null 2>&1; then
   state_meta_dir="$PERSIST_ROOT/.devbox-system-state"
   mkdir -p "$state_meta_dir"
@@ -76,39 +74,8 @@ if [[ "$PERSIST_ROOT" == "/home/runner" ]] && command -v sudo >/dev/null 2>&1; t
     cp -a /etc/apt/keyrings/. "$state_meta_dir/apt-sources/" 2>/dev/null || true
   fi
 
-  # 4. Capture the complete persistent system overlay. The fresh runner supplies kernel/runtime pseudo-filesystems; user/admin state is restored from this archive.
-  sys_stage="$work_dir/sys-stage"
-  mkdir -p "$sys_stage"
-  for sys_dir in /usr/local /opt /etc /root /srv /var/local /var/spool/cron /var/lib; do
-    [[ -d "$sys_dir" ]] || continue
-    while IFS= read -r -d '' item; do
-      rel="${item#/}"
-      case "$rel" in
-        opt/hostedtoolcache|opt/hostedtoolcache/*|opt/ghc|opt/ghc/*) continue ;;
-        etc/resolv.conf|etc/hosts|etc/hostname|etc/mtab|etc/fstab|etc/machine-id|etc/credstore*) continue ;;
-        etc/sudoers*|etc/shadow*|etc/gshadow*|etc/passwd*|etc/group*) continue ;;
-        etc/ssh/ssh_host_*|etc/ca-certificates*|etc/ssl/certs*) continue ;;
-        usr/local/lib/android|usr/local/lib/android/*|usr/local/.ghcup|usr/local/.ghcup/*) continue ;;
-        var/lib/docker|var/lib/docker/*|var/lib/containerd|var/lib/containerd/*) continue ;;
-        var/lib/apt|var/lib/apt/*|var/lib/dpkg|var/lib/dpkg/*) continue ;;
-      esac
-      if [[ -L "$item" ]]; then
-        mkdir -p "$sys_stage/$(dirname "$rel")"
-        cp -P "$item" "$sys_stage/$rel" 2>/dev/null || true
-      elif [[ -f "$item" ]]; then
-        mkdir -p "$sys_stage/$(dirname "$rel")"
-        cp -a "$item" "$sys_stage/$rel" 2>/dev/null || true
-      fi
-    done < <(sudo find "$sys_dir" \( -type f -o -type l \) -print0 2>/dev/null || true)
-  done
-
-  if compgen -G "$sys_stage/*" >/dev/null 2>&1; then
-    sys_delta_archive="$state_meta_dir/system-delta.tar.zst"
-    sudo tar --zstd -cpf "$sys_delta_archive" -C "$sys_stage" .
-    sudo chown "$(id -u):$(id -g)" "$sys_delta_archive"
-  else
-    rm -f "$state_meta_dir/system-delta.tar.zst"
-  fi
+  # 4. Capture only the cumulative system delta created after the session baseline.
+  bash "$SCRIPT_DIR/system-delta-state.sh" save "$state_meta_dir"
 fi
 
 full_docker_state="${DEVBOX_FULL_DOCKER_STATE:-auto}"

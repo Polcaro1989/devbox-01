@@ -63,7 +63,6 @@ jobs:
           sudo rm -rf /var/lib/apt/lists/*
           apt-mark showmanual | sort -u > /tmp/devbox-apt-baseline.txt
           systemctl list-units --type=service --state=running --no-legend --no-pager | awk '{print $1}' | sort -u > /tmp/devbox-service-baseline.txt
-          touch /tmp/devbox-boot.marker
 
       - name: Restore persistent user state
         run: bash scripts/restore-git-state.sh
@@ -91,6 +90,7 @@ jobs:
           echo 'Connect your computer to the same Tailscale network first.'
           echo 'To stop gracefully, run: touch /tmp/devbox-stop-requested'
           rm -f /tmp/devbox-stop-requested
+          touch /tmp/devbox-boot.marker
           touch /tmp/devbox-session-ready
 
       - name: Keep session alive until graceful stop or planned deadline

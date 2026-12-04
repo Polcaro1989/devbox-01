@@ -166,9 +166,9 @@ if [[ "$PERSIST_ROOT" == "/home/runner" ]]; then
       persisted_active_services=()
     fi
 
-    if [[ -f "$sys_state_dir/system-delta.tar.zst" ]]; then
-      echo "Restoring persisted system overlay files..."
-      sudo tar --zstd -xpf "$sys_state_dir/system-delta.tar.zst" -C /
+    if [[ -f "$sys_state_dir/system-delta-v2.tar.zst" ]]; then
+      echo "Restoring persisted system delta files..."
+      bash "$SCRIPT_DIR/system-delta-state.sh" restore "$sys_state_dir"
     fi
   fi
 fi

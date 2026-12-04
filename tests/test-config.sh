@@ -59,8 +59,8 @@ for file in \
   scripts/verify-toolchain.sh scripts/install-host.sh \
   scripts/setup-actions-toolchain.sh scripts/cleanup-runner.sh scripts/start-actions-server.sh \
   scripts/state-common.sh scripts/save-git-state.sh scripts/restore-git-state.sh \
-  scripts/state-session-loop.sh scripts/state-excludes.txt scripts/docker-engine-state.sh \
-  tests/test-git-state.sh tests/test-docker-engine-state.sh \
+  scripts/state-session-loop.sh scripts/state-excludes.txt scripts/docker-engine-state.sh scripts/system-delta-state.sh \
+  tests/test-git-state.sh tests/test-docker-engine-state.sh tests/test-system-delta-state.sh \
   .github/workflows/actions-desktop.yml .github/workflows/ci.yml \
   .env.example .gitignore .dockerignore; do
   require_file "$file"
@@ -126,6 +126,7 @@ require_literal "$WORKFLOW" 'bash scripts/start-actions-server.sh'
 require_literal "$WORKFLOW" 'bash scripts/state-session-loop.sh'
 require_literal "$WORKFLOW" 'bash scripts/save-git-state.sh'
 require_literal "$WORKFLOW" '/tmp/devbox-session-ready'
+require_literal "$WORKFLOW" 'touch /tmp/devbox-boot.marker'
 
 cleanup_line=$(grep -nF 'bash scripts/cleanup-runner.sh' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
 setup_line=$(grep -nF 'bash scripts/setup-actions-toolchain.sh' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
@@ -135,6 +136,7 @@ server_line=$(grep -nF 'bash scripts/start-actions-server.sh' "$WORKFLOW" | head
 loop_line=$(grep -nF 'bash scripts/state-session-loop.sh' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
 save_line=$(grep -nF 'bash scripts/save-git-state.sh' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
 restart_line=$(grep -nF 'bash scripts/restart-actions-server.sh' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
+baseline_line=$(grep -nF 'touch /tmp/devbox-boot.marker' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
 if [[ -z "$cleanup_line" || -z "$setup_line" ]] || ! (( cleanup_line < setup_line )); then
   fail 'runner cleanup must happen before development toolchain setup'
 fi
@@ -143,6 +145,9 @@ if [[ -z "$setup_line" || -z "$restore_line" ]] || ! (( setup_line < restore_lin
 fi
 if [[ -z "$restore_line" || -z "$tailscale_line" || -z "$server_line" || -z "$loop_line" ]] || ! (( restore_line < tailscale_line && tailscale_line < server_line && server_line < loop_line )); then
   fail 'restore, Tailscale, SSH, and checkpoint session loop are in the wrong order'
+fi
+if [[ -z "$baseline_line" ]] || ! (( server_line < baseline_line && baseline_line < loop_line )); then
+  fail 'system delta baseline must be created after SSH setup and before the user session loop'
 fi
 if [[ -z "$save_line" || -z "$restart_line" ]] || ! (( loop_line < save_line && save_line < restart_line )); then
   fail 'automatic restart must happen only after the final persistent state save'
@@ -204,8 +209,13 @@ if grep -Fq 'https://x-access-token:' "$STATE_COMMON"; then
   fail 'Git state token must not be embedded in a remote URL'
 fi
 
+SYSTEM_DELTA=scripts/system-delta-state.sh
+for text in 'system-delta-v2.tar.zst' 'DEVBOX_SYSTEM_BASELINE_MARKER' '-cnewer' 'runner-cache' 'etc/hosts' 'etc/shadow'; do
+  require_literal "$SYSTEM_DELTA" "$text"
+done
+
 STATE_SAVE=scripts/save-git-state.sh
-for text in 'flock -w 300' 'tar --zstd' 'gpg --batch' 'sha256sum' 'split -b' 'checkout -q --orphan' 'push -q --force' 'manifest.sha256' 'content.sha256' '2100000000' 'system-delta.tar.zst' 'apt-packages.txt'; do
+for text in 'flock -w 300' 'bash "$SCRIPT_DIR/system-delta-state.sh" save' 'tar --zstd' 'gpg --batch' 'sha256sum' 'split -b' 'checkout -q --orphan' 'push -q --force' 'manifest.sha256' 'content.sha256' '2100000000' 'apt-packages.txt'; do
   require_literal "$STATE_SAVE" "$text"
 done
 verify_line=$(grep -nF -- '--decrypt "$encrypted"' "$STATE_SAVE" | head -n1 | cut -d: -f1 || true)
@@ -215,7 +225,8 @@ if [[ -z "$verify_line" || -z "$push_line" ]] || ! (( verify_line < push_line ))
 fi
 
 STATE_RESTORE=scripts/restore-git-state.sh
-for text in 'manifest.sha256' 'content.sha256' 'verify_digest "$payload_dir/manifest.sha256" "$encrypted"' 'verify_digest "$payload_dir/content.sha256" "$archive"' 'sha256sum "$file"' 'gpg --batch' 'tar --zstd -tf' 'tar --zstd -xpf' 'tar --zstd --compare' 'system-delta.tar.zst' 'No persistent state branch or release found'; do
+require_literal "$STATE_RESTORE" 'bash "$SCRIPT_DIR/system-delta-state.sh" restore'
+for text in 'manifest.sha256' 'content.sha256' 'verify_digest "$payload_dir/manifest.sha256" "$encrypted"' 'verify_digest "$payload_dir/content.sha256" "$archive"' 'sha256sum "$file"' 'gpg --batch' 'tar --zstd -tf' 'tar --zstd -xpf' 'tar --zstd --compare' 'No persistent state branch or release found'; do
   require_literal "$STATE_RESTORE" "$text"
 done
 
@@ -246,7 +257,7 @@ require_literal "$STATE_SAVE" '--anchored --exclude-from="$EXCLUDES_FILE"'
 require_literal "$STATE_SAVE" 'docker-engine-state.sh" save'
 require_literal "$STATE_SAVE" 'DEVBOX_FULL_DOCKER_STATE'
 require_literal "$STATE_SAVE" 'active-services.txt'
-require_literal "$STATE_SAVE" 'for sys_dir in /usr/local /opt /etc /root /srv /var/local /var/spool/cron /var/lib'
+require_literal "$SYSTEM_DELTA" 'for rel_root in usr/local opt etc root srv var/local var/spool/cron var/lib'
 require_literal "$STATE_RESTORE" 'persisted_active_services'
 require_literal "$STATE_RESTORE" 'persisted_active_services=()'
 require_literal "$STATE_RESTORE" '${#persisted_active_services[@]}'
