@@ -2,6 +2,10 @@ name: Actions Server
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.devbox-start-once'
 
 permissions:
   contents: write
