@@ -3,6 +3,11 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 script="$root/scripts/system-delta-state.sh"
+
+grep -Fq 'trap '\''run_root rm -rf -- "$tmp"'\'' RETURN' "$script" || {
+  echo 'Privileged staging cleanup regression detected' >&2
+  exit 1
+}
 d="$(mktemp -d)"
 trap 'rm -rf "$d"' EXIT
 
