@@ -103,7 +103,7 @@ save_delta() {
   tmp="$(mktemp -d /tmp/devbox-system-save.XXXXXX)"
   stage="$tmp/stage"
   mkdir -p "$stage"
-  trap 'rm -rf "$tmp"' RETURN
+  trap 'run_root rm -rf -- "$tmp"' RETURN
 
   if [[ -f "$archive" ]]; then
     archive_is_safe "$archive" || {
