@@ -17,6 +17,7 @@ jobs:
     timeout-minutes: 355
     env:
       SSH_PASSWORD: ${{ secrets.DESKTOP_PASSWORD }}
+      DEVBOX_SSH_PUBLIC_KEY: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPcgaCzOp2KM/GpQJsc28CATlaVG9XxeRnxvqI1IQDm/ devbox-actions-windows'
       TAILSCALE_AUTHKEY: ${{ secrets.TAILSCALE_AUTHKEY }}
       DEVBOX_STATE_REPO: ${{ github.repository }}-storage
       DEVBOX_STATE_TOKEN: ${{ secrets.DEVBOX_STATE_TOKEN }}
