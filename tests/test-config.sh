@@ -133,6 +133,8 @@ restore_line=$(grep -nF 'bash scripts/restore-git-state.sh' "$WORKFLOW" | head -
 tailscale_line=$(grep -nF 'uses: tailscale/github-action@v4' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
 server_line=$(grep -nF 'bash scripts/start-actions-server.sh' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
 loop_line=$(grep -nF 'bash scripts/state-session-loop.sh' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
+save_line=$(grep -nF 'bash scripts/save-git-state.sh' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
+restart_line=$(grep -nF 'bash scripts/restart-actions-server.sh' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
 if [[ -z "$cleanup_line" || -z "$setup_line" ]] || ! (( cleanup_line < setup_line )); then
   fail 'runner cleanup must happen before development toolchain setup'
 fi
@@ -142,13 +144,17 @@ fi
 if [[ -z "$restore_line" || -z "$tailscale_line" || -z "$server_line" || -z "$loop_line" ]] || ! (( restore_line < tailscale_line && tailscale_line < server_line && server_line < loop_line )); then
   fail 'restore, Tailscale, SSH, and checkpoint session loop are in the wrong order'
 fi
+if [[ -z "$save_line" || -z "$restart_line" ]] || ! (( loop_line < save_line && save_line < restart_line )); then
+  fail 'automatic restart must happen only after the final persistent state save'
+fi
 
 if grep -Eq '^[[:space:]]*schedule:' "$WORKFLOW"; then
   fail 'Actions Server must not have a scheduled trigger'
 fi
-if grep -Eq 'repository_dispatch|workflow_run|gh workflow run|actions/workflows/.*/dispatches' "$WORKFLOW"; then
-  fail 'Actions Server must not self-dispatch or chain new runs'
-fi
+require_literal "$WORKFLOW" 'actions: write'
+require_literal "$WORKFLOW" 'bash scripts/restart-actions-server.sh'
+require_literal "$WORKFLOW" 'GITHUB_TOKEN: ${{ github.token }}'
+require_literal "$WORKFLOW" 'if: ${{ success() }}'
 if grep -Eq 'start-actions-desktop|noVNC|cloudflared|graphical desktop|DESKTOP_URL' "$WORKFLOW"; then
   fail 'Actions Server workflow must not start the old graphical desktop stack'
 fi
@@ -214,7 +220,7 @@ for text in 'manifest.sha256' 'content.sha256' 'verify_digest "$payload_dir/mani
 done
 
 STATE_LOOP=scripts/state-session-loop.sh
-for text in 'DEVBOX_SESSION_SECONDS:-18000' '/tmp/devbox-stop-requested' 'trap on_signal INT TERM'; do
+for text in 'DEVBOX_SESSION_SECONDS:-18000' '/tmp/devbox-stop-requested' '/tmp/devbox-session-end-reason' 'trap on_signal INT TERM'; do
   require_literal "$STATE_LOOP" "$text"
 done
 if grep -Eq 'save-git-state\.sh|save_checkpoint' "$STATE_LOOP"; then
@@ -222,6 +228,10 @@ if grep -Eq 'save-git-state\.sh|save_checkpoint' "$STATE_LOOP"; then
 fi
 require_literal "$WORKFLOW" 'DEVBOX_SESSION_STARTED_AT='
 require_literal "$WORKFLOW" 'Final persistent state save'
+RESTART=scripts/restart-actions-server.sh
+for text in 'deadline' 'actions/workflows/' 'dispatches' 'GITHUB_TOKEN' 'GITHUB_REPOSITORY' 'GITHUB_REF_NAME'; do
+  require_literal "$RESTART" "$text"
+done
 
 EXCLUDES=scripts/state-excludes.txt
 for text in './work' './_work' './_actions' './_temp'; do

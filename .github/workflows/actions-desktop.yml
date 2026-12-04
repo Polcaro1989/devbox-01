@@ -5,6 +5,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: actions-server-${{ github.repository }}
@@ -103,3 +104,9 @@ jobs:
           else
             echo 'Session never became ready; refusing to overwrite the previous persistent state.'
           fi
+
+      - name: Restart automatically after planned deadline
+        if: ${{ success() }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash scripts/restart-actions-server.sh
