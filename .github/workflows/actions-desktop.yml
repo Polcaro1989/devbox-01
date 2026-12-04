@@ -78,8 +78,7 @@ jobs:
           chmod 0600 "$HOME/.ssh/known_hosts"
 
           github_ed25519='github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl'
-          grep -qxF "$github_ed25519" "$HOME/.ssh/known_hosts" || printf '%s
-' "$github_ed25519" >> "$HOME/.ssh/known_hosts"
+          grep -qxF "$github_ed25519" "$HOME/.ssh/known_hosts" || printf '%s\n' "$github_ed25519" >> "$HOME/.ssh/known_hosts"
 
           test "$(git config --global user.name)" = 'Polcaro1989'
           test "$(git config --global user.email)" = 'fullstack695@gmail.com'
@@ -90,8 +89,7 @@ jobs:
             ssh_output="$(ssh -o BatchMode=yes -o ConnectTimeout=10 -T git@github.com 2>&1)"
             ssh_rc=$?
             set -e
-            printf '%s
-' "$ssh_output"
+            printf '%s\n' "$ssh_output"
             if [[ $ssh_rc -ne 1 ]] || ! grep -Fq 'successfully authenticated' <<< "$ssh_output"; then
               echo '::warning::Persisted SSH key exists, but GitHub authentication was not confirmed.'
             fi
