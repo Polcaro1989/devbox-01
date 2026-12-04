@@ -212,6 +212,7 @@ for text in \
   '/home/runner/.cargo' \
   '/home/runner/.nvm' \
   '/home/runner/.composer' \
+  '/home/runner/.ghcup' \
   '/usr/local/n' \
   '/usr/local/share/powershell' \
   '/opt/microsoft/powershell' \
