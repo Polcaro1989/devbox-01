@@ -3,6 +3,8 @@
 ./_work
 ./_actions
 ./_temp
+./actions-runner
+./tailscaled.log
 
 # Host-level development runtimes/toolchains are intentionally ephemeral.
 # Project dependencies and build artifacts remain persistent inside project trees.

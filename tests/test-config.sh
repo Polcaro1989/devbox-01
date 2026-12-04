@@ -314,7 +314,7 @@ EXCLUDES=scripts/state-excludes.txt
 for text in \
   './work' './_work' './_actions' './_temp' \
   './.nvm' './.dotnet' './.dotnet-actions' './.composer' './.cargo' './.rustup' \
-  './.npm' './.cache/pip' './.local/share/pnpm' './.ghcup'
+  './.npm' './.cache/pip' './.local/share/pnpm' './.ghcup' './actions-runner' './tailscaled.log'
 do
   require_literal "$EXCLUDES" "$text"
 done

@@ -44,11 +44,12 @@ printf 'node-module-must-persist\n' > "$fixture/projects/demo/node_modules/pkg/i
 printf 'venv-must-persist\n' > "$fixture/projects/demo/.venv/bin/python-fixture"
 printf 'cookie-runtime-must-persist\n' > "$fixture/.antigravity-ide-server/bin/runtime/node_modules/cookie/index.js"
 for ephemeral_root in \
-  .npm .nvm .dotnet .dotnet-actions .composer .cargo .rustup .cache/pip .local/share/pnpm .ghcup
+  .npm .nvm .dotnet .dotnet-actions .composer .cargo .rustup .cache/pip .local/share/pnpm .ghcup actions-runner
 do
   mkdir -p "$fixture/$ephemeral_root"
   printf 'host-toolchain-must-not-persist\n' > "$fixture/$ephemeral_root/should-not-persist.txt"
 done
+printf 'runtime-log-must-not-persist\n' > "$fixture/tailscaled.log"
 mkdir -p "$fixture/.config/devbox"
 printf 'setting=true\n' > "$fixture/.config/devbox/settings.conf"
 
@@ -106,10 +107,11 @@ bash scripts/restore-git-state.sh
 [[ "$(cat "$restored/projects/demo/.venv/bin/python-fixture")" == 'venv-must-persist' ]] || fail 'nested .venv directory was incorrectly excluded'
 [[ "$(cat "$restored/.antigravity-ide-server/bin/runtime/node_modules/cookie/index.js")" == 'cookie-runtime-must-persist' ]] || fail 'Antigravity runtime dependency was incorrectly excluded'
 for ephemeral_root in \
-  .npm .nvm .dotnet .dotnet-actions .composer .cargo .rustup .cache/pip .local/share/pnpm .ghcup
+  .npm .nvm .dotnet .dotnet-actions .composer .cargo .rustup .cache/pip .local/share/pnpm .ghcup actions-runner
 do
   [[ ! -e "$restored/$ephemeral_root" ]] || fail "host toolchain path was incorrectly persisted: $ephemeral_root"
 done
+[[ ! -e "$restored/tailscaled.log" ]] || fail 'Tailscale runtime log was incorrectly persisted'
 
 status="$(git -C "$restored/projects/demo" status --porcelain)"
 printf '%s\n' "$status" | grep -Fq 'A  staged.txt' || fail 'staged Git state was not preserved'
