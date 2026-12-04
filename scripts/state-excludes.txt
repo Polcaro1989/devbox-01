@@ -4,5 +4,18 @@
 ./_actions
 ./_temp
 
-# User trash only; project files/caches/toolchains are part of machine state
+# Host-level development runtimes/toolchains are intentionally ephemeral.
+# Project dependencies and build artifacts remain persistent inside project trees.
+./.nvm
+./.dotnet
+./.dotnet-actions
+./.composer
+./.cargo
+./.rustup
+./.npm
+./.cache/pip
+./.local/share/pnpm
+./.ghcup
+
+# User trash only
 ./.local/share/Trash

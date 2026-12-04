@@ -192,12 +192,35 @@ if ! (( nvm_disable_line < nvm_source_line && nvm_source_line < nvm_use_line && 
 fi
 
 CLEANUP=scripts/cleanup-runner.sh
-for text in 'df -h /' '/usr/local/lib/android' '/opt/ghc' '/usr/local/.ghcup' '/opt/hostedtoolcache/CodeQL' 'docker system prune -af' 'apt-get clean'; do
+for text in \
+  'df -h /' \
+  '/usr/local/lib/android' \
+  '/opt/ghc' \
+  '/usr/local/.ghcup' \
+  '/opt/hostedtoolcache/CodeQL' \
+  '/opt/hostedtoolcache/node' \
+  '/opt/hostedtoolcache/Python' \
+  '/opt/hostedtoolcache/PyPy' \
+  '/opt/hostedtoolcache/Ruby' \
+  '/opt/hostedtoolcache/go' \
+  '/opt/hostedtoolcache/copilot-cli' \
+  '/usr/local/bin/node' \
+  '/usr/local/lib/node_modules' \
+  '/usr/bin/composer' \
+  'apt-get purge -y' \
+  'python3-pip' \
+  'python3-venv' \
+  'temurin-' \
+  'docker system prune -af' \
+  'apt-get clean'
+do
   require_literal "$CLEANUP" "$text"
 done
-if grep -Fq '/opt/hostedtoolcache/node' "$CLEANUP" || grep -Fq '/opt/hostedtoolcache/Python' "$CLEANUP"; then
-  fail 'cleanup must preserve hosted Node and Python tool caches for runner compatibility'
-fi
+for protected in '/usr/bin/python3' '/usr/bin/docker' '/usr/bin/git' '/usr/local/bin/tailscale'; do
+  if grep -Fq "rm -rf -- $protected" "$CLEANUP"; then
+    fail "cleanup must preserve core host infrastructure: $protected"
+  fi
+done
 
 SERVER_SCRIPT=scripts/start-actions-server.sh
 for text in 'openssh-server' 'SSH_PASSWORD' 'tailscale ip -4' 'chpasswd' 'PasswordAuthentication yes' 'PermitRootLogin no' 'AllowUsers runner' 'ListenAddress $TAILSCALE_IP' 'sshd -D -e' 'ACTIONS_SERVER_SMOKE' 'systemctl stop ssh.service ssh.socket' 'pkill -x sshd'; do
@@ -253,12 +276,16 @@ for text in 'deadline' 'actions/workflows/' 'dispatches' 'GITHUB_TOKEN' 'GITHUB_
 done
 
 EXCLUDES=scripts/state-excludes.txt
-for text in './work' './_work' './_actions' './_temp'; do
+for text in \
+  './work' './_work' './_actions' './_temp' \
+  './.nvm' './.dotnet' './.dotnet-actions' './.composer' './.cargo' './.rustup' \
+  './.npm' './.cache/pip' './.local/share/pnpm' './.ghcup'
+do
   require_literal "$EXCLUDES" "$text"
 done
-for forbidden in node_modules dist .venv .nvm .dotnet-actions; do
+for forbidden in node_modules dist .venv; do
   if grep -Fxq "$forbidden" "$EXCLUDES" || grep -Fxq "./$forbidden" "$EXCLUDES"; then
-    fail "full-state mode must not exclude persistent user path: $forbidden"
+    fail "project state must remain persistent: $forbidden"
   fi
 done
 require_literal "$STATE_SAVE" '--anchored --exclude-from="$EXCLUDES_FILE"'
