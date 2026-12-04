@@ -118,10 +118,21 @@ require_literal "$WORKFLOW" 'persist-credentials: false'
 require_literal "$WORKFLOW" 'uses: tailscale/github-action@v4'
 require_literal "$WORKFLOW" 'authkey: ${{ secrets.TAILSCALE_AUTHKEY }}'
 require_literal "$WORKFLOW" 'bash scripts/cleanup-runner.sh'
-require_literal "$WORKFLOW" 'bash scripts/setup-actions-toolchain.sh'
+require_literal "$WORKFLOW" 'name: Install minimal host dependencies'
+require_literal "$WORKFLOW" 'apt-get install -y --no-install-recommends git zstd gnupg curl python3'
+for forbidden in 'dotnet-install.sh' 'dotnet --list-sdks' 'php --version' 'composer --version' 'pip3 --version' 'nvm install' 'node --version' 'npm --version'; do
+  if grep -Fq "$forbidden" "$WORKFLOW"; then
+    fail "Actions host bootstrap must not install project runtime/toolchain: $forbidden"
+  fi
+done
 require_literal "$WORKFLOW" 'bash scripts/restore-git-state.sh'
-require_literal "$WORKFLOW" 'bash scripts/configure-shell-toolchain.sh'
-require_literal "$WORKFLOW" 'source "$HOME/.bashrc"; dotnet --list-sdks'
+require_literal "$WORKFLOW" 'name: Configure Git identity and GitHub SSH defaults'
+require_literal "$WORKFLOW" "git config --global user.name 'Polcaro1989'"
+require_literal "$WORKFLOW" "git config --global user.email 'fullstack695@gmail.com'"
+require_literal "$WORKFLOW" 'git config --global init.defaultBranch main'
+require_literal "$WORKFLOW" 'git config --global url."git@github.com:".insteadOf "https://github.com/"'
+require_literal "$WORKFLOW" 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl'
+require_literal "$WORKFLOW" 'ssh -o BatchMode=yes -o ConnectTimeout=10 -T git@github.com'
 require_literal "$WORKFLOW" 'bash scripts/start-actions-server.sh'
 require_literal "$WORKFLOW" 'bash scripts/state-session-loop.sh'
 require_literal "$WORKFLOW" 'bash scripts/save-git-state.sh'
@@ -129,22 +140,19 @@ require_literal "$WORKFLOW" '/tmp/devbox-session-ready'
 require_literal "$WORKFLOW" 'touch /tmp/devbox-boot.marker'
 
 cleanup_line=$(grep -nF 'bash scripts/cleanup-runner.sh' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
-setup_line=$(grep -nF 'bash scripts/setup-actions-toolchain.sh' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
 restore_line=$(grep -nF 'bash scripts/restore-git-state.sh' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
+git_config_line=$(grep -nF 'name: Configure Git identity and GitHub SSH defaults' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
 tailscale_line=$(grep -nF 'uses: tailscale/github-action@v4' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
 server_line=$(grep -nF 'bash scripts/start-actions-server.sh' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
 loop_line=$(grep -nF 'bash scripts/state-session-loop.sh' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
 save_line=$(grep -nF 'bash scripts/save-git-state.sh' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
 restart_line=$(grep -nF 'bash scripts/restart-actions-server.sh' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
 baseline_line=$(grep -nF 'touch /tmp/devbox-boot.marker' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
-if [[ -z "$cleanup_line" || -z "$setup_line" ]] || ! (( cleanup_line < setup_line )); then
-  fail 'runner cleanup must happen before development toolchain setup'
+if [[ -z "$cleanup_line" || -z "$restore_line" ]] || ! (( cleanup_line < restore_line )); then
+  fail 'runner cleanup must happen before persistent state restore'
 fi
-if [[ -z "$setup_line" || -z "$restore_line" ]] || ! (( setup_line < restore_line )); then
-  fail 'persistent state must restore after base toolchain setup'
-fi
-if [[ -z "$restore_line" || -z "$tailscale_line" || -z "$server_line" || -z "$loop_line" ]] || ! (( restore_line < tailscale_line && tailscale_line < server_line && server_line < loop_line )); then
-  fail 'restore, Tailscale, SSH, and checkpoint session loop are in the wrong order'
+if [[ -z "$restore_line" || -z "$git_config_line" || -z "$tailscale_line" || -z "$server_line" || -z "$loop_line" ]] || ! (( restore_line < git_config_line && git_config_line < tailscale_line && tailscale_line < server_line && server_line < loop_line )); then
+  fail 'restore, Git configuration, Tailscale, SSH, and checkpoint session loop are in the wrong order'
 fi
 if [[ -z "$baseline_line" ]] || ! (( server_line < baseline_line && baseline_line < loop_line )); then
   fail 'system delta baseline must be created after SSH setup and before the user session loop'

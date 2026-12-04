@@ -51,27 +51,53 @@ jobs:
       - name: Reclaim runner disk space
         run: bash scripts/cleanup-runner.sh
 
-      - name: Setup development toolchain
-        run: bash scripts/setup-actions-toolchain.sh
-
-      - name: Verify development toolchain
-        run: bash scripts/verify-toolchain.sh
-
-      - name: Install persistent state dependencies
+      - name: Install minimal host dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends zstd gnupg curl python3
+          sudo apt-get install -y --no-install-recommends git zstd gnupg curl python3
           sudo rm -rf /var/lib/apt/lists/*
+          git --version
+          docker --version
+          python3 --version
           apt-mark showmanual | sort -u > /tmp/devbox-apt-baseline.txt
           systemctl list-units --type=service --state=running --no-legend --no-pager | awk '{print $1}' | sort -u > /tmp/devbox-service-baseline.txt
 
       - name: Restore persistent user state
         run: bash scripts/restore-git-state.sh
 
-      - name: Configure and verify login shell toolchain
+      - name: Configure Git identity and GitHub SSH defaults
+        shell: bash
         run: |
-          bash scripts/configure-shell-toolchain.sh
-          env -u DOTNET_ROOT PATH=/usr/bin:/bin bash --noprofile --norc -c 'source "$HOME/.bashrc"; dotnet --list-sdks'
+          git config --global user.name 'Polcaro1989'
+          git config --global user.email 'fullstack695@gmail.com'
+          git config --global init.defaultBranch main
+          git config --global url."git@github.com:".insteadOf "https://github.com/"
+
+          install -d -m 0700 "$HOME/.ssh"
+          touch "$HOME/.ssh/known_hosts"
+          chmod 0600 "$HOME/.ssh/known_hosts"
+
+          github_ed25519='github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl'
+          grep -qxF "$github_ed25519" "$HOME/.ssh/known_hosts" || printf '%s
+' "$github_ed25519" >> "$HOME/.ssh/known_hosts"
+
+          test "$(git config --global user.name)" = 'Polcaro1989'
+          test "$(git config --global user.email)" = 'fullstack695@gmail.com'
+          test "$(git config --global init.defaultBranch)" = 'main'
+
+          if find "$HOME/.ssh" -maxdepth 1 -type f -name 'id_*' ! -name '*.pub' -print -quit | grep -q .; then
+            set +e
+            ssh_output="$(ssh -o BatchMode=yes -o ConnectTimeout=10 -T git@github.com 2>&1)"
+            ssh_rc=$?
+            set -e
+            printf '%s
+' "$ssh_output"
+            if [[ $ssh_rc -ne 1 ]] || ! grep -Fq 'successfully authenticated' <<< "$ssh_output"; then
+              echo '::warning::Persisted SSH key exists, but GitHub authentication was not confirmed.'
+            fi
+          else
+            echo '::warning::No persisted GitHub SSH private key was found; clone/push over SSH will require adding one once.'
+          fi
 
       - name: Connect private Tailscale network
         uses: tailscale/github-action@v4
