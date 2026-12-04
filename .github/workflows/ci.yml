@@ -95,20 +95,26 @@ jobs:
             echo 'Multiline credential unexpectedly accepted' >&2
             exit 1
           fi
-      - name: Start local SSH stack and verify password authentication
+      - name: Start local SSH stack and verify password and public-key authentication
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends sshpass
+          key_dir=$(mktemp -d)
+          known_hosts=$(mktemp)
+          trap 'rm -rf "$key_dir"; rm -f "$known_hosts"' EXIT
+          ssh-keygen -q -t ed25519 -N '' -f "$key_dir/id_ed25519"
+          export DEVBOX_SSH_PUBLIC_KEY="$(cat "$key_dir/id_ed25519.pub")"
           export SSH_PASSWORD='ci-only-fake:!@#%&*()[]{}=+_~?;,-.Aa09'
           bash scripts/start-actions-server.sh
-          known_hosts=$(mktemp)
-          trap 'rm -f "$known_hosts"' EXIT
           printf '[127.0.0.1]:2222 %s\n' "$(sudo cat /etc/ssh/ssh_host_ed25519_key.pub)" > "$known_hosts"
-          ssh_args=(-p 2222 -o ConnectTimeout=5 -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$known_hosts" -o HostKeyAlgorithms=ssh-ed25519 -o PreferredAuthentications=password -o PubkeyAuthentication=no -o NumberOfPasswordPrompts=1)
-          actual=$(SSHPASS="$SSH_PASSWORD" sshpass -e ssh "${ssh_args[@]}" runner@127.0.0.1 whoami)
+          password_args=(-p 2222 -o ConnectTimeout=5 -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$known_hosts" -o HostKeyAlgorithms=ssh-ed25519 -o PreferredAuthentications=password -o PubkeyAuthentication=no -o NumberOfPasswordPrompts=1)
+          actual=$(SSHPASS="$SSH_PASSWORD" sshpass -e ssh "${password_args[@]}" runner@127.0.0.1 whoami)
           test "$actual" = runner
           echo 'PASS: correct fixture password authenticates on loopback'
-          if denied=$(SSHPASS='ci-only-wrong-password' sshpass -e ssh "${ssh_args[@]}" runner@127.0.0.1 true 2>&1); then
+          key_actual=$(ssh -i "$key_dir/id_ed25519" -p 2222 -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$known_hosts" -o HostKeyAlgorithms=ssh-ed25519 -o PreferredAuthentications=publickey -o PasswordAuthentication=no runner@127.0.0.1 whoami)
+          test "$key_actual" = runner
+          echo 'PASS: fixture public key authenticates on loopback'
+          if denied=$(SSHPASS='ci-only-wrong-password' sshpass -e ssh "${password_args[@]}" runner@127.0.0.1 true 2>&1); then
             echo 'Wrong password accepted' >&2; exit 1
           else
             rc=$?
@@ -116,8 +122,10 @@ jobs:
             grep -Fq 'Permission denied' <<< "$denied" || { echo 'Expected authentication denial, not a connection error' >&2; exit 1; }
           fi
           echo 'PASS: incorrect password rejected'
+          sudo /usr/sbin/sshd -T -f "$RUNNER_TEMP/actions-server/sshd_config" | grep -Fx 'pubkeyauthentication yes'
+          sudo /usr/sbin/sshd -T -f "$RUNNER_TEMP/actions-server/sshd_config" | grep -Fx 'authorizedkeysfile .ssh/authorized_keys'
           sudo /usr/sbin/sshd -T -f "$RUNNER_TEMP/actions-server/sshd_config" | grep -Fx 'permitrootlogin no'
-          echo 'PASS: root login prohibited by effective configuration'
+          echo 'PASS: SSH public-key and root-login configuration verified'
 
   backup-audit:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
