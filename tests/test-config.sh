@@ -114,7 +114,7 @@ require_literal "$WORKFLOW" 'DEVBOX_STATE_TOKEN: ${{ secrets.DEVBOX_STATE_TOKEN 
 require_literal "$WORKFLOW" 'DEVBOX_GIT_TOKEN: ${{ secrets.DEVBOX_GIT_TOKEN }}'
 require_literal "$WORKFLOW" 'bash scripts/configure-github-git.sh'
 require_literal "$WORKFLOW" 'DEVBOX_STATE_PASSWORD: ${{ secrets.DEVBOX_STATE_PASSWORD }}'
-require_literal "$WORKFLOW" 'DEVBOX_STATE_BRANCH: devbox-01'
+require_literal "$WORKFLOW" 'DEVBOX_STATE_BRANCH: container_wordpress_2027'
 require_literal "$WORKFLOW" 'DEVBOX_STATE_BACKEND: git'
 require_literal "$WORKFLOW" 'persist-credentials: false'
 require_literal "$WORKFLOW" 'uses: tailscale/github-action@v4'
