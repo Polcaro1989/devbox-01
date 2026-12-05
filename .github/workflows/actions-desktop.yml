@@ -21,6 +21,7 @@ jobs:
       TAILSCALE_AUTHKEY: ${{ secrets.TAILSCALE_AUTHKEY }}
       DEVBOX_STATE_REPO: ${{ github.repository }}-storage
       DEVBOX_STATE_TOKEN: ${{ secrets.DEVBOX_STATE_TOKEN }}
+      DEVBOX_GIT_TOKEN: ${{ secrets.DEVBOX_GIT_TOKEN }}
       DEVBOX_STATE_PASSWORD: ${{ secrets.DEVBOX_STATE_PASSWORD }}
       DEVBOX_STATE_BRANCH: container_wordpress_2027
       DEVBOX_STATE_BACKEND: git
@@ -41,11 +42,13 @@ jobs:
           (( ${#SSH_PASSWORD} >= 16 )) || { echo '::error::DESKTOP_PASSWORD must contain at least 16 characters.'; exit 1; }
           test -n "${TAILSCALE_AUTHKEY:-}" || { echo '::error::TAILSCALE_AUTHKEY is required.'; exit 1; }
           test -n "${DEVBOX_STATE_TOKEN:-}" || { echo '::error::DEVBOX_STATE_TOKEN is required.'; exit 1; }
+          test -n "${DEVBOX_GIT_TOKEN:-}" || { echo '::error::DEVBOX_GIT_TOKEN is required.'; exit 1; }
           test -n "${DEVBOX_STATE_PASSWORD:-}" || { echo '::error::DEVBOX_STATE_PASSWORD is required.'; exit 1; }
           (( ${#DEVBOX_STATE_PASSWORD} >= 24 )) || { echo '::error::DEVBOX_STATE_PASSWORD must contain at least 24 characters.'; exit 1; }
           echo "::add-mask::$SSH_PASSWORD"
           echo "::add-mask::$TAILSCALE_AUTHKEY"
           echo "::add-mask::$DEVBOX_STATE_TOKEN"
+          echo "::add-mask::$DEVBOX_GIT_TOKEN"
           echo "::add-mask::$DEVBOX_STATE_PASSWORD"
 
       - name: Reclaim runner disk space
@@ -65,37 +68,9 @@ jobs:
       - name: Restore persistent user state
         run: bash scripts/restore-git-state.sh
 
-      - name: Configure Git identity and GitHub SSH defaults
+      - name: Configure Git identity and GitHub authentication
         shell: bash
-        run: |
-          git config --global user.name 'Polcaro1989'
-          git config --global user.email 'fullstack695@gmail.com'
-          git config --global init.defaultBranch main
-          git config --global url."git@github.com:".insteadOf "https://github.com/"
-
-          install -d -m 0700 "$HOME/.ssh"
-          touch "$HOME/.ssh/known_hosts"
-          chmod 0600 "$HOME/.ssh/known_hosts"
-
-          github_ed25519='github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl'
-          grep -qxF "$github_ed25519" "$HOME/.ssh/known_hosts" || printf '%s\n' "$github_ed25519" >> "$HOME/.ssh/known_hosts"
-
-          test "$(git config --global user.name)" = 'Polcaro1989'
-          test "$(git config --global user.email)" = 'fullstack695@gmail.com'
-          test "$(git config --global init.defaultBranch)" = 'main'
-
-          if find "$HOME/.ssh" -maxdepth 1 -type f -name 'id_*' ! -name '*.pub' -print -quit | grep -q .; then
-            set +e
-            ssh_output="$(ssh -o BatchMode=yes -o ConnectTimeout=10 -T git@github.com 2>&1)"
-            ssh_rc=$?
-            set -e
-            printf '%s\n' "$ssh_output"
-            if [[ $ssh_rc -ne 1 ]] || ! grep -Fq 'successfully authenticated' <<< "$ssh_output"; then
-              echo '::warning::Persisted SSH key exists, but GitHub authentication was not confirmed.'
-            fi
-          else
-            echo '::warning::No persisted GitHub SSH private key was found; clone/push over SSH will require adding one once.'
-          fi
+        run: bash scripts/configure-github-git.sh
 
       - name: Connect private Tailscale network
         uses: tailscale/github-action@v4

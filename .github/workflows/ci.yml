@@ -23,6 +23,9 @@ jobs:
       - name: Static configuration contract
         run: bash tests/test-config.sh
 
+      - name: GitHub clone authentication regression
+        run: bash tests/test-github-git-auth.sh
+
       - name: Validate Bash syntax
         run: |
           for script in entrypoint.sh scripts/*.sh tests/*.sh; do

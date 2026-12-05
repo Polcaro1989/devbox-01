@@ -57,7 +57,7 @@ validate_workflows .github/workflows || fail 'unexpected workflow or unreviewed 
 for file in \
   Dockerfile docker-compose.yml entrypoint.sh \
   scripts/verify-toolchain.sh scripts/install-host.sh \
-  scripts/setup-actions-toolchain.sh scripts/cleanup-runner.sh scripts/start-actions-server.sh \
+  scripts/setup-actions-toolchain.sh scripts/cleanup-runner.sh scripts/configure-github-git.sh scripts/start-actions-server.sh \
   scripts/state-common.sh scripts/save-git-state.sh scripts/restore-git-state.sh \
   scripts/state-session-loop.sh scripts/state-excludes.txt scripts/docker-engine-state.sh scripts/system-delta-state.sh \
   tests/test-git-state.sh tests/test-docker-engine-state.sh tests/test-system-delta-state.sh \
@@ -111,6 +111,8 @@ require_literal "$WORKFLOW" 'TAILSCALE_AUTHKEY: ${{ secrets.TAILSCALE_AUTHKEY }}
 require_literal "$WORKFLOW" 'DEVBOX_STATE_REPO: ${{ github.repository }}-storage'
 require_literal "$WORKFLOW" 'hostname: ${{ github.event.repository.name }}-${{ github.run_id }}'
 require_literal "$WORKFLOW" 'DEVBOX_STATE_TOKEN: ${{ secrets.DEVBOX_STATE_TOKEN }}'
+require_literal "$WORKFLOW" 'DEVBOX_GIT_TOKEN: ${{ secrets.DEVBOX_GIT_TOKEN }}'
+require_literal "$WORKFLOW" 'bash scripts/configure-github-git.sh'
 require_literal "$WORKFLOW" 'DEVBOX_STATE_PASSWORD: ${{ secrets.DEVBOX_STATE_PASSWORD }}'
 require_literal "$WORKFLOW" 'DEVBOX_STATE_BRANCH: container_wordpress_2027'
 require_literal "$WORKFLOW" 'DEVBOX_STATE_BACKEND: git'
@@ -126,13 +128,11 @@ for forbidden in 'dotnet-install.sh' 'dotnet --list-sdks' 'php --version' 'compo
   fi
 done
 require_literal "$WORKFLOW" 'bash scripts/restore-git-state.sh'
-require_literal "$WORKFLOW" 'name: Configure Git identity and GitHub SSH defaults'
-require_literal "$WORKFLOW" "git config --global user.name 'Polcaro1989'"
-require_literal "$WORKFLOW" "git config --global user.email 'fullstack695@gmail.com'"
-require_literal "$WORKFLOW" 'git config --global init.defaultBranch main'
-require_literal "$WORKFLOW" 'git config --global url."git@github.com:".insteadOf "https://github.com/"'
-require_literal "$WORKFLOW" 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl'
-require_literal "$WORKFLOW" 'ssh -o BatchMode=yes -o ConnectTimeout=10 -T git@github.com'
+require_literal "$WORKFLOW" 'name: Configure Git identity and GitHub authentication'
+GIT_AUTH=scripts/configure-github-git.sh
+for text in "git config --global user.name 'Polcaro1989'" "git config --global user.email 'fullstack695@gmail.com'" 'git config --global init.defaultBranch main' 'DEVBOX_GIT_TOKEN' 'devbox-github-token-' 'credential.https://github.com.helper' 'url."https://github.com/".insteadOf'; do
+  require_literal "$GIT_AUTH" "$text"
+done
 require_literal "$WORKFLOW" 'bash scripts/start-actions-server.sh'
 require_literal "$WORKFLOW" 'bash scripts/state-session-loop.sh'
 require_literal "$WORKFLOW" 'bash scripts/save-git-state.sh'
@@ -141,7 +141,7 @@ require_literal "$WORKFLOW" 'touch /tmp/devbox-boot.marker'
 
 cleanup_line=$(grep -nF 'bash scripts/cleanup-runner.sh' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
 restore_line=$(grep -nF 'bash scripts/restore-git-state.sh' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
-git_config_line=$(grep -nF 'name: Configure Git identity and GitHub SSH defaults' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
+git_config_line=$(grep -nF 'name: Configure Git identity and GitHub authentication' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
 tailscale_line=$(grep -nF 'uses: tailscale/github-action@v4' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
 server_line=$(grep -nF 'bash scripts/start-actions-server.sh' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
 loop_line=$(grep -nF 'bash scripts/state-session-loop.sh' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
