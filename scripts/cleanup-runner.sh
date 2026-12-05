@@ -8,6 +8,18 @@ before_bytes="$(df --output=avail -B1 / | tail -n1 | tr -d ' ')"
 echo '== Disk before cleanup =='
 df -h /
 
+# GitHub-hosted images may provision a base-image swapfile. The devbox runs
+# project workloads in containers and intentionally keeps the host lean, so disable
+# and remove only this file-backed swap area on every fresh runner.
+if swapon --show=NAME --noheadings 2>/dev/null | grep -Fxq '/swapfile'; then
+  echo 'Disabling base-image /swapfile'
+  sudo swapoff /swapfile
+fi
+if [[ -e /swapfile ]]; then
+  echo 'Removing /swapfile'
+  sudo rm -f /swapfile
+fi
+
 # Keep only host infrastructure required by the devbox itself.
 # Project runtimes/toolchains belong inside containers and are removed here
 # so every fresh GitHub-hosted runner starts from the same minimal host state.

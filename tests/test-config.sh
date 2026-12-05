@@ -194,6 +194,8 @@ fi
 CLEANUP=scripts/cleanup-runner.sh
 for text in \
   'df -h /' \
+  'swapoff /swapfile' \
+  'rm -f /swapfile' \
   '/usr/local/lib/android' \
   '/opt/ghc' \
   '/usr/local/.ghcup' \
