@@ -34,6 +34,7 @@ state_remote_url() {
 state_prepare_git_auth() {
   local dir="$1"
   export GIT_TERMINAL_PROMPT=0
+  export GIT_CONFIG_GLOBAL=/dev/null
 
   if [[ -z "$STATE_TOKEN" ]]; then
     return 0

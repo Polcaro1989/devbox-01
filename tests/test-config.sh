@@ -268,12 +268,30 @@ for forbidden in Xvfb xfce4 noVNC novnc x11vnc websockify ttyd nginx cloudflared
 done
 
 STATE_COMMON=scripts/state-common.sh
-for text in 'DEVBOX_STATE_TOKEN' 'DEVBOX_STATE_PASSWORD' 'GIT_ASKPASS' 'x-access-token' 'DEVBOX_STATE_REMOTE_URL' 'ls-remote --exit-code' 'state_publish_release_from_dir' 'state_fetch_release_to_dir'; do
+for text in 'DEVBOX_STATE_TOKEN' 'DEVBOX_STATE_PASSWORD' 'GIT_ASKPASS' 'x-access-token' 'DEVBOX_STATE_REMOTE_URL' 'ls-remote --exit-code' 'state_publish_release_from_dir' 'state_fetch_release_to_dir' 'GIT_CONFIG_GLOBAL=/dev/null'; do
   require_literal "$STATE_COMMON" "$text"
 done
 if grep -Fq 'https://x-access-token:' "$STATE_COMMON"; then
   fail 'Git state token must not be embedded in a remote URL'
 fi
+
+auth_test_dir="$(mktemp -d)"
+(
+  export HOME="$auth_test_dir/home"
+  mkdir -p "$HOME" "$auth_test_dir/askpass"
+  git config --global url."git@github.com:".insteadOf 'https://github.com/'
+  git config --global --get-regexp '^url\..*\.insteadof$' >/dev/null || fail 'test setup did not create HTTPS-to-SSH rewrite'
+  export DEVBOX_STATE_TOKEN='test-only-token'
+  export DEVBOX_STATE_PASSWORD='test-only-password'
+  export DEVBOX_STATE_REPO='owner/repo'
+  source "$STATE_COMMON"
+  state_prepare_git_auth "$auth_test_dir/askpass"
+  [[ "${GIT_CONFIG_GLOBAL:-}" == '/dev/null' ]] || fail 'state Git auth must ignore user global Git config'
+  if git config --get-regexp '^url\..*\.insteadof$' >/dev/null 2>&1; then
+    fail 'state Git auth still sees the user HTTPS-to-SSH rewrite'
+  fi
+)
+rm -rf "$auth_test_dir"
 
 SYSTEM_DELTA=scripts/system-delta-state.sh
 for text in 'system-delta-v2.tar.zst' 'DEVBOX_SYSTEM_BASELINE_MARKER' '-cnewer' 'runner-cache' 'etc/hosts' 'etc/shadow'; do
