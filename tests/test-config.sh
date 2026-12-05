@@ -112,7 +112,7 @@ require_literal "$WORKFLOW" 'DEVBOX_STATE_REPO: ${{ github.repository }}-storage
 require_literal "$WORKFLOW" 'hostname: ${{ github.event.repository.name }}-${{ github.run_id }}'
 require_literal "$WORKFLOW" 'DEVBOX_STATE_TOKEN: ${{ secrets.DEVBOX_STATE_TOKEN }}'
 require_literal "$WORKFLOW" 'DEVBOX_STATE_PASSWORD: ${{ secrets.DEVBOX_STATE_PASSWORD }}'
-require_literal "$WORKFLOW" 'DEVBOX_STATE_BRANCH: container_vogue_2027'
+require_literal "$WORKFLOW" 'DEVBOX_STATE_BRANCH: container_wordpress_2027'
 require_literal "$WORKFLOW" 'DEVBOX_STATE_BACKEND: git'
 require_literal "$WORKFLOW" 'persist-credentials: false'
 require_literal "$WORKFLOW" 'uses: tailscale/github-action@v4'
