@@ -25,15 +25,16 @@ git check-ref-format --branch "$DEVBOX_STATE_BRANCH" >/dev/null
 api_url="${GITHUB_API_URL:-https://api.github.com}"
 workflow_file="${DEVBOX_WORKFLOW_FILE:-actions-desktop.yml}"
 payload="$(
-  python3 - "$GITHUB_REF_NAME" "$DEVBOX_NAME" "$DEVBOX_STATE_BRANCH" <<'PY'
+  python3 - "$GITHUB_REF_NAME" "$DEVBOX_NAME" "$DEVBOX_STATE_BRANCH" "$GITHUB_RUN_ID" <<'PY'
 import json
 import sys
-ref, devbox_name, state_branch = sys.argv[1:4]
+ref, devbox_name, state_branch, handoff_from_run_id = sys.argv[1:5]
 print(json.dumps({
     "ref": ref,
     "inputs": {
         "devbox_name": devbox_name,
         "state_branch": state_branch,
+        "handoff_from_run_id": handoff_from_run_id,
     },
 }, separators=(",", ":")))
 PY
