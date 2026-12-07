@@ -105,6 +105,7 @@ require_literal scripts/install-host.sh 'docker compose up -d --build'
 WORKFLOW=.github/workflows/actions-desktop.yml
 require_literal "$WORKFLOW" 'name: Actions Server'
 require_literal "$WORKFLOW" 'workflow_dispatch:'
+require_literal "$WORKFLOW" 'group: actions-server-v2-'
 require_literal "$WORKFLOW" 'runs-on: ubuntu-latest'
 require_literal "$WORKFLOW" 'timeout-minutes: 355'
 require_literal "$WORKFLOW" 'SSH_PASSWORD: ${{ secrets.DESKTOP_PASSWORD }}'
