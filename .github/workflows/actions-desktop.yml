@@ -1,5 +1,4 @@
 name: Actions Server
-run-name: Actions Server - ${{ inputs.devbox_name || 'devbox-01' }} - ${{ inputs.state_branch || 'container_wordpress_2027' }}
 
 on:
   workflow_dispatch:
@@ -14,45 +13,17 @@ on:
         required: true
         default: container_wordpress_2027
         type: string
-      handoff_from_run_id:
-        description: Predecessor run ID for an automatic handoff
-        required: false
-        default: ''
-        type: string
 
 permissions:
   contents: write
   actions: write
 
+concurrency:
+  group: actions-server-${{ github.repository }}-${{ inputs.devbox_name || 'devbox-01' }}-${{ inputs.state_branch || 'container_wordpress_2027' }}
+  cancel-in-progress: false
+
 jobs:
-  elect:
-    runs-on: ubuntu-latest
-    outputs:
-      winner: ${{ steps.arbiter.outputs.winner }}
-      keeper_run_id: ${{ steps.arbiter.outputs.keeper_run_id }}
-    env:
-      DEVBOX_NAME: ${{ inputs.devbox_name || 'devbox-01' }}
-      DEVBOX_STATE_BRANCH: ${{ inputs.state_branch || 'container_wordpress_2027' }}
-      DEVBOX_HANDOFF_FROM_RUN_ID: ${{ inputs.handoff_from_run_id || '' }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-
-      - name: Elect canonical Actions Server run
-        id: arbiter
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: python3 scripts/elect-actions-server.py
-
-      - name: Report duplicate suppression
-        if: ${{ steps.arbiter.outputs.winner != 'true' }}
-        run: echo "Duplicate suppressed; canonical run is ${{ steps.arbiter.outputs.keeper_run_id }}."
-
   server:
-    needs: elect
-    if: ${{ needs.elect.outputs.winner == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 355
     env:

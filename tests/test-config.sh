@@ -58,10 +58,10 @@ for file in \
   Dockerfile docker-compose.yml entrypoint.sh \
   scripts/verify-toolchain.sh scripts/install-host.sh \
   scripts/setup-actions-toolchain.sh scripts/cleanup-runner.sh scripts/configure-github-git.sh scripts/start-actions-server.sh \
-  scripts/machine-identity.sh scripts/connect-tailscale.sh scripts/stop-tailscale.sh scripts/request-session-stop.sh scripts/elect-actions-server.py \
+  scripts/machine-identity.sh scripts/connect-tailscale.sh scripts/stop-tailscale.sh scripts/request-session-stop.sh \
   scripts/state-common.sh scripts/save-git-state.sh scripts/restore-git-state.sh \
   scripts/state-session-loop.sh scripts/state-excludes.txt scripts/docker-engine-state.sh scripts/system-delta-state.sh \
-  tests/test-git-state.sh tests/test-docker-engine-state.sh tests/test-system-delta-state.sh tests/test-machine-identity.sh tests/test-run-arbitration.py \
+  tests/test-git-state.sh tests/test-docker-engine-state.sh tests/test-system-delta-state.sh tests/test-machine-identity.sh \
   .github/workflows/actions-desktop.yml .github/workflows/ci.yml \
   .env.example .gitignore .dockerignore; do
   require_file "$file"
@@ -105,14 +105,6 @@ require_literal scripts/install-host.sh 'docker compose up -d --build'
 WORKFLOW=.github/workflows/actions-desktop.yml
 require_literal "$WORKFLOW" 'name: Actions Server'
 require_literal "$WORKFLOW" 'workflow_dispatch:'
-require_literal "$WORKFLOW" "run-name: Actions Server - \${{ inputs.devbox_name || 'devbox-01' }} - \${{ inputs.state_branch || 'container_wordpress_2027' }}"
-require_literal "$WORKFLOW" 'handoff_from_run_id:'
-require_literal "$WORKFLOW" 'Elect canonical Actions Server run'
-require_literal "$WORKFLOW" 'python3 scripts/elect-actions-server.py'
-require_literal "$WORKFLOW" "if: \${{ needs.elect.outputs.winner == 'true' }}"
-if grep -Fq 'concurrency:' "$WORKFLOW"; then
-  fail 'Actions Server must use explicit run arbitration instead of workflow concurrency locking'
-fi
 require_literal "$WORKFLOW" 'runs-on: ubuntu-latest'
 require_literal "$WORKFLOW" 'timeout-minutes: 355'
 require_literal "$WORKFLOW" 'SSH_PASSWORD: ${{ secrets.DESKTOP_PASSWORD }}'
@@ -403,7 +395,6 @@ require_literal "$CI" 'SSH_PORT: 2222'
 require_literal "$CI" 'bash scripts/start-actions-server.sh'
 require_literal "$CI" 'bash tests/test-git-state.sh'
 require_literal "$CI" 'bash tests/test-machine-identity.sh'
-require_literal "$CI" 'python3 tests/test-run-arbitration.py'
 require_literal "$CI" 'bash tests/test-docker-engine-state.sh'
 if grep -Fq 'desktop-smoke:' "$CI"; then
   fail 'CI must use the SSH server smoke test instead of the old desktop smoke test'
