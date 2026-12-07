@@ -26,6 +26,9 @@ jobs:
       - name: GitHub clone authentication regression
         run: bash tests/test-github-git-auth.sh
 
+      - name: Persistent machine identity regression
+        run: bash tests/test-machine-identity.sh
+
       - name: Validate Bash syntax
         run: |
           for script in entrypoint.sh scripts/*.sh tests/*.sh; do
