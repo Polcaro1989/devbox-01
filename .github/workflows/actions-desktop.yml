@@ -15,11 +15,6 @@ on:
         default: container_wordpress_2027
         type: string
       handoff_from_run_id:
-        description: Previous Actions Server run ID during automatic handoff
-        required: false
-        default: ''
-        type: string
-      handoff_from_run_id:
         description: Predecessor run ID for an automatic handoff
         required: false
         default: ''
