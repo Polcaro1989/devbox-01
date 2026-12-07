@@ -96,6 +96,10 @@ jobs:
 
       - name: Session information
         run: |
+          sudo install -m 0755 scripts/request-session-stop.sh /usr/local/bin/devbox-stop
+          printf '%s\n' "$GITHUB_RUN_ID" > /tmp/devbox-current-run-id
+          rm -f "/tmp/devbox-stop-requested-$GITHUB_RUN_ID" "/tmp/devbox-session-end-reason-$GITHUB_RUN_ID"
+          rm -f /tmp/devbox-stop-requested /tmp/devbox-session-end-reason
           echo "SSH: ssh $DEVBOX_NAME"
           echo "Tailscale IPv4: $TAILSCALE_IP"
           echo 'Username: runner'
@@ -103,8 +107,7 @@ jobs:
           echo "Persistent identity root: $DEVBOX_IDENTITY_ROOT"
           echo 'Persistent state: encrypted final save only; no periodic checkpoints.'
           echo 'Connect your computer to the same Tailscale network first.'
-          echo 'To stop gracefully, run: touch /tmp/devbox-stop-requested'
-          rm -f /tmp/devbox-stop-requested
+          echo 'To stop gracefully, run: devbox-stop'
           touch /tmp/devbox-boot.marker
           touch /tmp/devbox-session-ready
 
