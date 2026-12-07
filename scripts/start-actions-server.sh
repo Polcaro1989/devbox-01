@@ -27,7 +27,12 @@ sudo systemctl stop ssh.service ssh.socket 2>/dev/null || true
 sudo pkill -x sshd 2>/dev/null || true
 
 sudo install -d -m 0755 /run/sshd
+
+# Restore the logical devbox server identity before generating any missing host keys.
+bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/machine-identity.sh" restore-ssh
 sudo ssh-keygen -A
+bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/machine-identity.sh" capture-ssh
+
 printf 'runner:%s\n' "$SSH_PASSWORD" | sudo chpasswd
 
 if [[ -n "${DEVBOX_SSH_PUBLIC_KEY:-}" ]]; then
