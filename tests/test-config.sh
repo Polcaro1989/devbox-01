@@ -115,10 +115,10 @@ require_literal "$WORKFLOW" 'DEVBOX_STATE_TOKEN: ${{ secrets.DEVBOX_STATE_TOKEN 
 require_literal "$WORKFLOW" 'DEVBOX_GIT_TOKEN: ${{ secrets.DEVBOX_GIT_TOKEN }}'
 require_literal "$WORKFLOW" 'bash scripts/configure-github-git.sh'
 require_literal "$WORKFLOW" 'DEVBOX_STATE_PASSWORD: ${{ secrets.DEVBOX_STATE_PASSWORD }}'
-require_literal "$WORKFLOW" "DEVBOX_STATE_BRANCH: ${{ inputs.state_branch || 'container_wordpress_2027' }}"
+require_literal "$WORKFLOW" "DEVBOX_STATE_BRANCH: \${{ inputs.state_branch || 'container_wordpress_2027' }}"
 require_literal "$WORKFLOW" 'DEVBOX_STATE_BACKEND: git'
 require_literal "$WORKFLOW" 'persist-credentials: false'
-require_literal "$WORKFLOW" 'DEVBOX_NAME: ${{ inputs.devbox_name || '\''devbox-01'\'' }}'
+require_literal "$WORKFLOW" "DEVBOX_NAME: \${{ inputs.devbox_name || 'devbox-01' }}"
 require_literal "$WORKFLOW" 'DEVBOX_IDENTITY_ROOT: /home/runner/.devbox-identities/'
 require_literal "$WORKFLOW" 'bash scripts/connect-tailscale.sh'
 require_literal "$WORKFLOW" 'bash scripts/stop-tailscale.sh'
