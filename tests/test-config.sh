@@ -58,9 +58,10 @@ for file in \
   Dockerfile docker-compose.yml entrypoint.sh \
   scripts/verify-toolchain.sh scripts/install-host.sh \
   scripts/setup-actions-toolchain.sh scripts/cleanup-runner.sh scripts/configure-github-git.sh scripts/start-actions-server.sh \
+  scripts/machine-identity.sh scripts/connect-tailscale.sh scripts/stop-tailscale.sh \
   scripts/state-common.sh scripts/save-git-state.sh scripts/restore-git-state.sh \
   scripts/state-session-loop.sh scripts/state-excludes.txt scripts/docker-engine-state.sh scripts/system-delta-state.sh \
-  tests/test-git-state.sh tests/test-docker-engine-state.sh tests/test-system-delta-state.sh \
+  tests/test-git-state.sh tests/test-docker-engine-state.sh tests/test-system-delta-state.sh tests/test-machine-identity.sh \
   .github/workflows/actions-desktop.yml .github/workflows/ci.yml \
   .env.example .gitignore .dockerignore; do
   require_file "$file"
@@ -109,16 +110,21 @@ require_literal "$WORKFLOW" 'timeout-minutes: 355'
 require_literal "$WORKFLOW" 'SSH_PASSWORD: ${{ secrets.DESKTOP_PASSWORD }}'
 require_literal "$WORKFLOW" 'TAILSCALE_AUTHKEY: ${{ secrets.TAILSCALE_AUTHKEY }}'
 require_literal "$WORKFLOW" 'DEVBOX_STATE_REPO: ${{ github.repository }}-storage'
-require_literal "$WORKFLOW" 'hostname: devbox-01'
+require_literal "$WORKFLOW" 'devbox_name:'
 require_literal "$WORKFLOW" 'DEVBOX_STATE_TOKEN: ${{ secrets.DEVBOX_STATE_TOKEN }}'
 require_literal "$WORKFLOW" 'DEVBOX_GIT_TOKEN: ${{ secrets.DEVBOX_GIT_TOKEN }}'
 require_literal "$WORKFLOW" 'bash scripts/configure-github-git.sh'
 require_literal "$WORKFLOW" 'DEVBOX_STATE_PASSWORD: ${{ secrets.DEVBOX_STATE_PASSWORD }}'
-require_literal "$WORKFLOW" 'DEVBOX_STATE_BRANCH: container_wordpress_2027'
+require_literal "$WORKFLOW" "DEVBOX_STATE_BRANCH: ${{ inputs.state_branch || 'container_wordpress_2027' }}"
 require_literal "$WORKFLOW" 'DEVBOX_STATE_BACKEND: git'
 require_literal "$WORKFLOW" 'persist-credentials: false'
-require_literal "$WORKFLOW" 'uses: tailscale/github-action@v4'
-require_literal "$WORKFLOW" 'authkey: ${{ secrets.TAILSCALE_AUTHKEY }}'
+require_literal "$WORKFLOW" 'DEVBOX_NAME: ${{ inputs.devbox_name || '\''devbox-01'\'' }}'
+require_literal "$WORKFLOW" 'DEVBOX_IDENTITY_ROOT: /home/runner/.devbox-identities/'
+require_literal "$WORKFLOW" 'bash scripts/connect-tailscale.sh'
+require_literal "$WORKFLOW" 'bash scripts/stop-tailscale.sh'
+if grep -Fq 'uses: tailscale/github-action@' "$WORKFLOW"; then
+  fail 'persistent devbox identity must not use the logout-on-post Tailscale GitHub Action'
+fi
 require_literal "$WORKFLOW" 'bash scripts/cleanup-runner.sh'
 require_literal "$WORKFLOW" 'name: Install minimal host dependencies'
 require_literal "$WORKFLOW" 'apt-get install -y --no-install-recommends git zstd gnupg curl python3'
@@ -142,9 +148,10 @@ require_literal "$WORKFLOW" 'touch /tmp/devbox-boot.marker'
 cleanup_line=$(grep -nF 'bash scripts/cleanup-runner.sh' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
 restore_line=$(grep -nF 'bash scripts/restore-git-state.sh' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
 git_config_line=$(grep -nF 'name: Configure Git identity and GitHub authentication' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
-tailscale_line=$(grep -nF 'uses: tailscale/github-action@v4' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
+tailscale_line=$(grep -nF 'bash scripts/connect-tailscale.sh' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
 server_line=$(grep -nF 'bash scripts/start-actions-server.sh' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
 loop_line=$(grep -nF 'bash scripts/state-session-loop.sh' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
+tailscale_stop_line=$(grep -nF 'bash scripts/stop-tailscale.sh' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
 save_line=$(grep -nF 'bash scripts/save-git-state.sh' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
 restart_line=$(grep -nF 'bash scripts/restart-actions-server.sh' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
 baseline_line=$(grep -nF 'touch /tmp/devbox-boot.marker' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
@@ -157,8 +164,8 @@ fi
 if [[ -z "$baseline_line" ]] || ! (( server_line < baseline_line && baseline_line < loop_line )); then
   fail 'system delta baseline must be created after SSH setup and before the user session loop'
 fi
-if [[ -z "$save_line" || -z "$restart_line" ]] || ! (( loop_line < save_line && save_line < restart_line )); then
-  fail 'automatic restart must happen only after the final persistent state save'
+if [[ -z "$tailscale_stop_line" || -z "$save_line" || -z "$restart_line" ]] || ! (( loop_line < tailscale_stop_line && tailscale_stop_line < save_line && save_line < restart_line )); then
+  fail 'Tailscale identity must be quiesced before save, and automatic restart must happen only after the final persistent state save'
 fi
 
 if grep -Eq '^[[:space:]]*schedule:' "$WORKFLOW"; then
@@ -326,7 +333,7 @@ fi
 require_literal "$WORKFLOW" 'DEVBOX_SESSION_STARTED_AT='
 require_literal "$WORKFLOW" 'Final persistent state save'
 RESTART=scripts/restart-actions-server.sh
-for text in 'deadline' 'actions/workflows/' 'dispatches' 'GITHUB_TOKEN' 'GITHUB_REPOSITORY' 'GITHUB_REF_NAME'; do
+for text in 'deadline' 'actions/workflows/' 'dispatches' 'GITHUB_TOKEN' 'GITHUB_REPOSITORY' 'GITHUB_REF_NAME' '"devbox_name"' '"state_branch"'; do
   require_literal "$RESTART" "$text"
 done
 
@@ -380,6 +387,7 @@ require_literal "$CI" 'TAILSCALE_IP: 127.0.0.1'
 require_literal "$CI" 'SSH_PORT: 2222'
 require_literal "$CI" 'bash scripts/start-actions-server.sh'
 require_literal "$CI" 'bash tests/test-git-state.sh'
+require_literal "$CI" 'bash tests/test-machine-identity.sh'
 require_literal "$CI" 'bash tests/test-docker-engine-state.sh'
 if grep -Fq 'desktop-smoke:' "$CI"; then
   fail 'CI must use the SSH server smoke test instead of the old desktop smoke test'
