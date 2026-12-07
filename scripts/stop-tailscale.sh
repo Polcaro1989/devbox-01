@@ -30,7 +30,7 @@ if pgrep -x tailscaled >/dev/null 2>&1; then
   sudo pkill -KILL -x tailscaled 2>/dev/null || true
 fi
 
-# Do not run "tailscale logout": the node registration is intentionally persistent.
+# Preserve the node registration; shutdown must not invalidate the persistent identity.
 if [[ -d "$TAILSCALE_STATE_DIR" ]]; then
   sudo chown -R "$(id -u):$(id -g)" "$TAILSCALE_STATE_DIR"
   chmod -R u+rwX,go-rwx "$TAILSCALE_STATE_DIR"
