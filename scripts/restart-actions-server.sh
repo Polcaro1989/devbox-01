@@ -11,10 +11,31 @@ fi
 : "${GITHUB_TOKEN:?GITHUB_TOKEN is required for automatic restart}"
 : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required for automatic restart}"
 : "${GITHUB_REF_NAME:?GITHUB_REF_NAME is required for automatic restart}"
+: "${DEVBOX_NAME:?DEVBOX_NAME is required for automatic restart}"
+: "${DEVBOX_STATE_BRANCH:?DEVBOX_STATE_BRANCH is required for automatic restart}"
+
+if [[ ! "$DEVBOX_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,62}$ ]]; then
+  echo "Invalid DEVBOX_NAME: $DEVBOX_NAME" >&2
+  exit 2
+fi
+git check-ref-format --branch "$DEVBOX_STATE_BRANCH" >/dev/null
 
 api_url="${GITHUB_API_URL:-https://api.github.com}"
 workflow_file="${DEVBOX_WORKFLOW_FILE:-actions-desktop.yml}"
-payload="{\"ref\":\"${GITHUB_REF_NAME}\"}"
+payload="$(
+  python3 - "$GITHUB_REF_NAME" "$DEVBOX_NAME" "$DEVBOX_STATE_BRANCH" <<'PY'
+import json
+import sys
+ref, devbox_name, state_branch = sys.argv[1:4]
+print(json.dumps({
+    "ref": ref,
+    "inputs": {
+        "devbox_name": devbox_name,
+        "state_branch": state_branch,
+    },
+}, separators=(",", ":")))
+PY
+)"
 
 curl --fail-with-body --silent --show-error --location \
   --request POST \
@@ -24,4 +45,4 @@ curl --fail-with-body --silent --show-error --location \
   "${api_url}/repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow_file}/dispatches" \
   --data "$payload" >/dev/null
 
-echo "Automatic restart requested for ${GITHUB_REPOSITORY}@${GITHUB_REF_NAME}."
+echo "Automatic restart requested for ${DEVBOX_REPOSITORY:-$GITHUB_REPOSITORY}@${GITHUB_REF_NAME} as $DEVBOX_NAME using state branch $DEVBOX_STATE_BRANCH."
