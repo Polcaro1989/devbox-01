@@ -58,7 +58,7 @@ for file in \
   Dockerfile docker-compose.yml entrypoint.sh \
   scripts/verify-toolchain.sh scripts/install-host.sh \
   scripts/setup-actions-toolchain.sh scripts/cleanup-runner.sh scripts/configure-github-git.sh scripts/start-actions-server.sh \
-  scripts/machine-identity.sh scripts/connect-tailscale.sh scripts/stop-tailscale.sh \
+  scripts/machine-identity.sh scripts/connect-tailscale.sh scripts/stop-tailscale.sh scripts/request-session-stop.sh \
   scripts/state-common.sh scripts/save-git-state.sh scripts/restore-git-state.sh \
   scripts/state-session-loop.sh scripts/state-excludes.txt scripts/docker-engine-state.sh scripts/system-delta-state.sh \
   tests/test-git-state.sh tests/test-docker-engine-state.sh tests/test-system-delta-state.sh tests/test-machine-identity.sh \
@@ -141,6 +141,9 @@ for text in "git config --global user.name 'Polcaro1989'" "git config --global u
 done
 require_literal "$WORKFLOW" 'bash scripts/start-actions-server.sh'
 require_literal "$WORKFLOW" 'bash scripts/state-session-loop.sh'
+require_literal "$WORKFLOW" 'sudo install -m 0755 scripts/request-session-stop.sh /usr/local/bin/devbox-stop'
+require_literal "$WORKFLOW" 'printf '\''%s\\n'\'' "$GITHUB_RUN_ID" > /tmp/devbox-current-run-id'
+require_literal "$WORKFLOW" 'To stop gracefully, run: devbox-stop'
 require_literal "$WORKFLOW" 'bash scripts/save-git-state.sh'
 require_literal "$WORKFLOW" '/tmp/devbox-session-ready'
 require_literal "$WORKFLOW" 'touch /tmp/devbox-boot.marker'
@@ -324,8 +327,12 @@ for text in 'manifest.sha256' 'content.sha256' 'verify_digest "$payload_dir/mani
 done
 
 STATE_LOOP=scripts/state-session-loop.sh
-for text in 'DEVBOX_SESSION_SECONDS:-18000' '/tmp/devbox-stop-requested' '/tmp/devbox-session-end-reason' 'trap on_signal INT TERM'; do
+for text in 'DEVBOX_SESSION_SECONDS:-18000' 'DEVBOX_SESSION_CONTROL_DIR:-/tmp' 'devbox-stop-requested-$RUN_ID' 'devbox-session-end-reason-$RUN_ID' 'request_run_id' 'trap on_signal INT TERM'; do
   require_literal "$STATE_LOOP" "$text"
+done
+STOP_REQUEST=scripts/request-session-stop.sh
+for text in 'devbox-current-run-id' 'devbox-stop-requested-$run_id' 'printf '\''%s\\n'\'' "$run_id"' 'mv -f "$tmp_file" "$stop_file"'; do
+  require_literal "$STOP_REQUEST" "$text"
 done
 if grep -Eq 'save-git-state\.sh|save_checkpoint' "$STATE_LOOP"; then
   fail 'session loop must not publish periodic or duplicate backups'
