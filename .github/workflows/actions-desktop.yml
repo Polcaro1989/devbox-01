@@ -2,13 +2,24 @@ name: Actions Server
 
 on:
   workflow_dispatch:
+    inputs:
+      devbox_name:
+        description: Logical devbox identity and MagicDNS hostname
+        required: true
+        default: devbox-01
+        type: string
+      state_branch:
+        description: Dedicated persistent-state branch for this devbox/profile
+        required: true
+        default: container_wordpress_2027
+        type: string
 
 permissions:
   contents: write
   actions: write
 
 concurrency:
-  group: actions-server-${{ github.repository }}
+  group: actions-server-${{ github.repository }}-${{ inputs.devbox_name || 'devbox-01' }}-${{ inputs.state_branch || 'container_wordpress_2027' }}
   cancel-in-progress: false
 
 jobs:
@@ -19,11 +30,14 @@ jobs:
       SSH_PASSWORD: ${{ secrets.DESKTOP_PASSWORD }}
       DEVBOX_SSH_PUBLIC_KEY: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPcgaCzOp2KM/GpQJsc28CATlaVG9XxeRnxvqI1IQDm/ devbox-actions-windows'
       TAILSCALE_AUTHKEY: ${{ secrets.TAILSCALE_AUTHKEY }}
+      TAILSCALE_VERSION: '1.104.5'
+      DEVBOX_NAME: ${{ inputs.devbox_name || 'devbox-01' }}
+      DEVBOX_IDENTITY_ROOT: /home/runner/.devbox-identities/${{ inputs.devbox_name || 'devbox-01' }}
       DEVBOX_STATE_REPO: ${{ github.repository }}-storage
       DEVBOX_STATE_TOKEN: ${{ secrets.DEVBOX_STATE_TOKEN }}
       DEVBOX_GIT_TOKEN: ${{ secrets.DEVBOX_GIT_TOKEN }}
       DEVBOX_STATE_PASSWORD: ${{ secrets.DEVBOX_STATE_PASSWORD }}
-      DEVBOX_STATE_BRANCH: container_wordpress_2027
+      DEVBOX_STATE_BRANCH: ${{ inputs.state_branch || 'container_wordpress_2027' }}
       DEVBOX_STATE_BACKEND: git
 
     steps:
@@ -45,6 +59,8 @@ jobs:
           test -n "${DEVBOX_GIT_TOKEN:-}" || { echo '::error::DEVBOX_GIT_TOKEN is required.'; exit 1; }
           test -n "${DEVBOX_STATE_PASSWORD:-}" || { echo '::error::DEVBOX_STATE_PASSWORD is required.'; exit 1; }
           (( ${#DEVBOX_STATE_PASSWORD} >= 24 )) || { echo '::error::DEVBOX_STATE_PASSWORD must contain at least 24 characters.'; exit 1; }
+          [[ "$DEVBOX_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,62}$ ]] || { echo '::error::Invalid DEVBOX_NAME.'; exit 1; }
+          git check-ref-format --branch "$DEVBOX_STATE_BRANCH" >/dev/null || { echo '::error::Invalid DEVBOX_STATE_BRANCH.'; exit 1; }
           echo "::add-mask::$SSH_PASSWORD"
           echo "::add-mask::$TAILSCALE_AUTHKEY"
           echo "::add-mask::$DEVBOX_STATE_TOKEN"
@@ -72,20 +88,19 @@ jobs:
         shell: bash
         run: bash scripts/configure-github-git.sh
 
-      - name: Connect private Tailscale network
-        uses: tailscale/github-action@v4
-        with:
-          authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
-          hostname: devbox-01
+      - name: Connect persistent Tailscale identity
+        run: bash scripts/connect-tailscale.sh
 
       - name: Start SSH server
         run: bash scripts/start-actions-server.sh
 
       - name: Session information
         run: |
-          echo "SSH: ssh -p ${SSH_PORT} runner@${SSH_HOST}"
+          echo "SSH: ssh $DEVBOX_NAME"
+          echo "Tailscale IPv4: $TAILSCALE_IP"
           echo 'Username: runner'
           echo 'Password: use the existing DESKTOP_PASSWORD repository secret.'
+          echo "Persistent identity root: $DEVBOX_IDENTITY_ROOT"
           echo 'Persistent state: encrypted final save only; no periodic checkpoints.'
           echo 'Connect your computer to the same Tailscale network first.'
           echo 'To stop gracefully, run: touch /tmp/devbox-stop-requested'
@@ -95,6 +110,15 @@ jobs:
 
       - name: Keep session alive until graceful stop or planned deadline
         run: bash scripts/state-session-loop.sh
+
+      - name: Quiesce persistent Tailscale identity
+        if: always()
+        run: |
+          if [[ -f /tmp/devbox-session-ready ]]; then
+            bash scripts/stop-tailscale.sh
+          else
+            echo 'Session never became ready; no persistent Tailscale state will be published.'
+          fi
 
       - name: Final persistent state save
         if: always()
