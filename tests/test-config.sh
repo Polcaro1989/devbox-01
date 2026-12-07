@@ -331,7 +331,7 @@ for text in 'DEVBOX_SESSION_SECONDS:-18000' 'DEVBOX_SESSION_CONTROL_DIR:-/tmp' '
   require_literal "$STATE_LOOP" "$text"
 done
 STOP_REQUEST=scripts/request-session-stop.sh
-for text in 'devbox-current-run-id' 'devbox-stop-requested-$run_id' 'printf '\''%s\\n'\'' "$run_id"' 'mv -f "$tmp_file" "$stop_file"'; do
+for text in 'devbox-current-run-id' 'devbox-stop-requested-$run_id' 'mv -f "$tmp_file" "$stop_file"' 'Graceful stop requested for run $run_id'; do
   require_literal "$STOP_REQUEST" "$text"
 done
 if grep -Eq 'save-git-state\.sh|save_checkpoint' "$STATE_LOOP"; then
