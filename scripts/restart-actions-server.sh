@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REASON_FILE="${DEVBOX_SESSION_END_REASON_FILE:-/tmp/devbox-session-end-reason}"
+CONTROL_DIR="${DEVBOX_SESSION_CONTROL_DIR:-/tmp}"
+RUN_ID="${GITHUB_RUN_ID:-local}"
+REASON_FILE="${DEVBOX_SESSION_END_REASON_FILE:-$CONTROL_DIR/devbox-session-end-reason-$RUN_ID}"
 reason="$(cat "$REASON_FILE" 2>/dev/null || true)"
 if [[ "$reason" != "deadline" ]]; then
   echo "Automatic restart skipped: session ended with reason '${reason:-unknown}'."
