@@ -24,6 +24,16 @@ copy_to_ssh_etc() {
   fi
 }
 
+copy_from_ssh_etc() {
+  local src="$1" dest="$2" mode_bits="$3"
+  if [[ "$DEVBOX_SSH_ETC_DIR" == "/etc/ssh" && "$(id -u)" -ne 0 ]]; then
+    sudo install -m "$mode_bits" "$src" "$dest"
+    sudo chown "$(id -u):$(id -g)" "$dest"
+  else
+    install -m "$mode_bits" "$src" "$dest"
+  fi
+}
+
 case "$mode" in
   restore-ssh)
     mkdir -p "$DEVBOX_SSH_ETC_DIR"
@@ -57,8 +67,8 @@ case "$mode" in
         echo "SSH host key is missing its public key: $public_key" >&2
         exit 1
       }
-      install -m 0600 "$private_key" "$SSH_IDENTITY_DIR/$base"
-      install -m 0644 "$public_key" "$SSH_IDENTITY_DIR/$base.pub"
+      copy_from_ssh_etc "$private_key" "$SSH_IDENTITY_DIR/$base" 0600
+      copy_from_ssh_etc "$public_key" "$SSH_IDENTITY_DIR/$base.pub" 0644
       captured=$((captured + 1))
     done
     shopt -u nullglob
