@@ -29,6 +29,9 @@ jobs:
       - name: Persistent machine identity regression
         run: bash tests/test-machine-identity.sh
 
+      - name: Actions Server arbitration regression
+        run: python3 tests/test-run-arbitration.py
+
       - name: Validate Bash syntax
         run: |
           for script in entrypoint.sh scripts/*.sh tests/*.sh; do
