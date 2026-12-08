@@ -90,6 +90,14 @@ state_probe_branch() {
   esac
 }
 
+# Fetch the commit/tree and lazily retrieve only the digest blob. Servers that
+# do not support filtering retain Git's ordinary fetch compatibility.
+state_git_read_content_hash() {
+  local repo_dir="$1"
+  git -C "$repo_dir" fetch -q --no-tags --depth=1 --filter=blob:none origin "refs/heads/$STATE_BRANCH" || return
+  git -C "$repo_dir" show FETCH_HEAD:content.sha256 2>/dev/null | awk 'NR==1 {print $1}' || true
+}
+
 state_release_helper() {
   local here
   here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

@@ -66,9 +66,15 @@ if (( loaded_from_release == 0 )); then
     exit "$status"
   fi
 
-  git -C "$repo_dir" fetch -q --depth=1 origin "refs/heads/$STATE_BRANCH"
+  phase_started=$SECONDS
+  git -C "$repo_dir" fetch -q --no-tags --depth=1 origin "refs/heads/$STATE_BRANCH"
+  echo "METRIC: snapshot git fetch seconds=$((SECONDS - phase_started))"
+  phase_started=$SECONDS
   git -C "$repo_dir" checkout -q --detach FETCH_HEAD
-  cp -a "$repo_dir"/. "$payload_dir"/
+  echo "METRIC: snapshot git checkout seconds=$((SECONDS - phase_started))"
+  # The checkout already contains the verified payload inputs. Do not copy
+  # the entire checkout (including its object database) into a second directory.
+  payload_dir="$repo_dir"
   snapshot_commit="$(git -C "$repo_dir" rev-parse HEAD)"
 fi
 
