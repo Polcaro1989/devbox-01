@@ -173,8 +173,9 @@ else
   git -C "$probe_repo" init -q
   git -C "$probe_repo" remote add origin "$remote_url"
   if state_probe_branch "$probe_repo"; then
-    git -C "$probe_repo" fetch -q --depth=1 origin "refs/heads/$STATE_BRANCH"
-    current_content_hash="$(git -C "$probe_repo" show FETCH_HEAD:content.sha256 2>/dev/null | awk 'NR==1 {print $1}' || true)"
+    phase_started=$SECONDS
+    current_content_hash="$(state_git_read_content_hash "$probe_repo")"
+    echo "METRIC: previous snapshot digest lookup seconds=$((SECONDS - phase_started))"
     if [[ -n "$current_content_hash" && "$current_content_hash" == "$content_hash" ]]; then
       echo 'Persistent state is unchanged; existing state commit kept.'
       exit 0
@@ -217,12 +218,18 @@ else
   git -C "$publish_repo" config pack.compression 0
   git -C "$publish_repo" checkout -q --orphan "$STATE_BRANCH"
   cp -a "$publish_dir"/. "$publish_repo"/
+  phase_started=$SECONDS
   git -C "$publish_repo" add -A
+  echo "METRIC: git add seconds=$((SECONDS - phase_started))"
+  phase_started=$SECONDS
   git -C "$publish_repo" commit -q -m "devbox state $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  echo "METRIC: git commit seconds=$((SECONDS - phase_started))"
   git -C "$publish_repo" remote add origin "$remote_url"
 
   # The remote ref changes only here, after the new state has been fully verified.
+  phase_started=$SECONDS
   git -C "$publish_repo" push -q --force origin "HEAD:refs/heads/$STATE_BRANCH"
+  echo "METRIC: git push seconds=$((SECONDS - phase_started)) bytes=$encrypted_size"
 
   echo "Persistent state saved successfully to Git branch ($STATE_BRANCH): $encrypted_size encrypted bytes in $chunk_count chunk(s)."
 fi

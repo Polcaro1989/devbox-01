@@ -21,6 +21,8 @@ fixture="$tmp/home"
 restored="$tmp/restored"
 wrong_restore="$tmp/wrong-restore"
 git init -q --bare "$bare_repo"
+git --git-dir="$bare_repo" config uploadpack.allowFilter true
+git --git-dir="$bare_repo" config uploadpack.allowReachableSHA1InWant true
 mkdir -p "$fixture/projects/demo"
 
 git -C "$fixture/projects/demo" init -q
@@ -88,6 +90,24 @@ for state_file in "${state_files[@]}"; do
     *) fail "unexpected plaintext or unrelated file in state branch: $state_file" ;;
   esac
 done
+
+# Regression: fetching the previous digest must leave snapshot data blobs absent.
+(
+  source "$ROOT_DIR/scripts/state-common.sh"
+  probe="$tmp/partial-probe"
+  git init -q "$probe"
+  git -C "$probe" remote add origin "file://$bare_repo"
+  expected="$(git --git-dir="$bare_repo" show refs/heads/devbox-state:content.sha256 | awk 'NR==1 {print $1}')"
+  actual="$(state_git_read_content_hash "$probe")"
+  [[ "$actual" == "$expected" ]] || fail 'partial digest lookup returned wrong hash'
+  missing="$(git -C "$probe" rev-list --objects --missing=print FETCH_HEAD)"
+  for state_file in "${state_files[@]}"; do
+    [[ "$state_file" == state.part-* ]] || continue
+    blob="$(git --git-dir="$bare_repo" rev-parse "refs/heads/devbox-state:$state_file")"
+    grep -Fxq "?$blob" <<< "$missing" || fail 'digest lookup downloaded a snapshot part'
+  done
+  echo 'PASS: digest-only fetch leaves all snapshot data blobs absent'
+)
 
 export PERSIST_ROOT="$restored"
 original_snapshot="$(git --git-dir="$bare_repo" rev-parse refs/heads/devbox-state)"
