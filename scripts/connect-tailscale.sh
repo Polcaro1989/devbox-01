@@ -80,6 +80,8 @@ done
   exit 1
 }
 
+registration_repaired=0
+
 read -r backend_state self_online < <(
   tailscale status --json 2>/dev/null | python3 -c '
 import json, sys
@@ -98,6 +100,7 @@ else
     --auth-key="$TAILSCALE_AUTHKEY" \
     --hostname="$DEVBOX_NAME" \
     --accept-routes
+  registration_repaired=1
 fi
 
 TAILSCALE_IP="$(tailscale ip -4 | head -n1)"
@@ -108,9 +111,15 @@ TAILSCALE_IP="$(tailscale ip -4 | head -n1)"
 
 if [[ -f "$EXPECTED_IP_FILE" ]]; then
   previous_ip="$(tr -d '[:space:]' < "$EXPECTED_IP_FILE")"
-  if [[ -n "$previous_ip" && "$previous_ip" != "$TAILSCALE_IP" && "${DEVBOX_ALLOW_TAILSCALE_IP_CHANGE:-0}" != "1" ]]; then
-    echo "Persistent Tailscale identity changed IP unexpectedly: $previous_ip -> $TAILSCALE_IP" >&2
-    exit 1
+  if [[ -n "$previous_ip" && "$previous_ip" != "$TAILSCALE_IP" ]]; then
+    if (( registration_repaired == 1 )); then
+      echo "Persistent Tailscale registration was repaired; accepting control-plane IPv4 rotation: $previous_ip -> $TAILSCALE_IP"
+    elif [[ "${DEVBOX_ALLOW_TAILSCALE_IP_CHANGE:-0}" == "1" ]]; then
+      echo "Explicitly accepting Tailscale IPv4 rotation: $previous_ip -> $TAILSCALE_IP"
+    else
+      echo "Persistent Tailscale identity changed IP unexpectedly without re-registration: $previous_ip -> $TAILSCALE_IP" >&2
+      exit 1
+    fi
   fi
 fi
 printf '%s\n' "$TAILSCALE_IP" > "$EXPECTED_IP_FILE"
