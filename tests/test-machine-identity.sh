@@ -52,6 +52,10 @@ fi
 grep -Fq -- '--statedir="$TAILSCALE_STATE_DIR"' "$TAILSCALE_CONNECT" || fail 'Tailscale must use a persistent state directory'
 grep -Fq -- '--hostname="$DEVBOX_NAME"' "$TAILSCALE_CONNECT" || fail 'Tailscale hostname must be driven by DEVBOX_NAME'
 grep -Fq -- 'tailscale ip -4' "$TAILSCALE_CONNECT" || fail 'Tailscale connector must verify the assigned IPv4 address'
+grep -Fq -- 'Self' "$TAILSCALE_CONNECT" || fail 'Tailscale connector must inspect self status'
+grep -Fq -- 'Online' "$TAILSCALE_CONNECT" || fail 'Tailscale connector must require the node to be online in the control plane'
+grep -Fq -- '--force-reauth' "$TAILSCALE_CONNECT" || fail 'Tailscale connector must repair a stale persisted registration'
+grep -Fq -- 'DEVBOX_ALLOW_TAILSCALE_IP_CHANGE' "$TAILSCALE_CONNECT" || fail 'Tailscale repair must retain one-time IP migration guard'
 if grep -Fq -- '--state=mem:' "$TAILSCALE_CONNECT"; then
   fail 'persistent devbox identity must never use in-memory Tailscale state'
 fi
