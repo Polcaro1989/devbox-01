@@ -55,7 +55,11 @@ grep -Fq -- 'tailscale ip -4' "$TAILSCALE_CONNECT" || fail 'Tailscale connector 
 grep -Fq -- 'Self' "$TAILSCALE_CONNECT" || fail 'Tailscale connector must inspect self status'
 grep -Fq -- 'Online' "$TAILSCALE_CONNECT" || fail 'Tailscale connector must require the node to be online in the control plane'
 grep -Fq -- '--force-reauth' "$TAILSCALE_CONNECT" || fail 'Tailscale connector must repair a stale persisted registration'
-grep -Fq -- 'DEVBOX_ALLOW_TAILSCALE_IP_CHANGE' "$TAILSCALE_CONNECT" || fail 'Tailscale repair must retain one-time IP migration guard'
+grep -Fq -- 'DEVBOX_ALLOW_TAILSCALE_IP_CHANGE' "$TAILSCALE_CONNECT" || fail 'Tailscale connector must retain explicit IP migration override'
+grep -Fq -- 'registration_repaired=0' "$TAILSCALE_CONNECT" || fail 'Tailscale connector must track whether registration repair occurred'
+grep -Fq -- 'registration_repaired=1' "$TAILSCALE_CONNECT" || fail 'Tailscale connector must mark successful forced re-registration'
+grep -Fq -- 'accepting control-plane IPv4 rotation' "$TAILSCALE_CONNECT" || fail 'Tailscale repair must accept IP rotation after legitimate re-registration'
+grep -Fq -- 'without re-registration' "$TAILSCALE_CONNECT" || fail 'Tailscale connector must still reject unexpected IP rotation outside repair'
 if grep -Fq -- '--state=mem:' "$TAILSCALE_CONNECT"; then
   fail 'persistent devbox identity must never use in-memory Tailscale state'
 fi
