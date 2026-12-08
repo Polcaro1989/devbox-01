@@ -104,6 +104,11 @@ require_literal scripts/install-host.sh 'docker compose up -d --build'
 
 WORKFLOW=.github/workflows/actions-desktop.yml
 require_literal "$WORKFLOW" 'name: Actions Server'
+require_literal "$WORKFLOW" 'contents: read'
+require_literal "$WORKFLOW" "if: \${{ github.actor == 'Polcaro1989' || github.actor == 'github-actions[bot]' }}"
+if grep -Fq -- 'contents: write' "$WORKFLOW"; then
+  fail 'Actions Server GITHUB_TOKEN must not have contents write permission'
+fi
 require_literal "$WORKFLOW" 'workflow_dispatch:'
 require_literal "$WORKFLOW" 'group: actions-server-v2-'
 require_literal "$WORKFLOW" 'runs-on: ubuntu-latest'
@@ -397,6 +402,9 @@ require_literal "$CI" 'bash scripts/start-actions-server.sh'
 require_literal "$CI" 'bash tests/test-git-state.sh'
 require_literal "$CI" 'bash tests/test-machine-identity.sh'
 require_literal "$CI" 'bash tests/test-docker-engine-state.sh'
+if grep -Eq '^[[:space:]]*pull_request:' "$CI"; then
+  fail 'public devbox CI must not execute automatically on pull requests'
+fi
 if grep -Fq 'desktop-smoke:' "$CI"; then
   fail 'CI must use the SSH server smoke test instead of the old desktop smoke test'
 fi
