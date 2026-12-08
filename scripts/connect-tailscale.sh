@@ -80,11 +80,24 @@ done
   exit 1
 }
 
-backend_state="$(tailscale status --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("BackendState",""))' 2>/dev/null || true)"
-if [[ "$backend_state" == "Running" ]]; then
+read -r backend_state self_online < <(
+  tailscale status --json 2>/dev/null | python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+self_node = data.get("Self") or {}
+print(data.get("BackendState", ""), str(bool(self_node.get("Online", False))).lower())
+' 2>/dev/null || printf ' unknown false\n'
+)
+
+if [[ "$backend_state" == "Running" && "$self_online" == "true" ]]; then
   sudo tailscale set --hostname="$DEVBOX_NAME" --accept-routes=true
 else
-  sudo tailscale up     --auth-key="$TAILSCALE_AUTHKEY"     --hostname="$DEVBOX_NAME"     --accept-routes
+  echo "Persisted Tailscale state is not online in the control plane; repairing registration."
+  sudo tailscale up \
+    --force-reauth \
+    --auth-key="$TAILSCALE_AUTHKEY" \
+    --hostname="$DEVBOX_NAME" \
+    --accept-routes
 fi
 
 TAILSCALE_IP="$(tailscale ip -4 | head -n1)"
