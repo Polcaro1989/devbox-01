@@ -15,7 +15,7 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
   actions: write
 
 concurrency:
@@ -24,6 +24,7 @@ concurrency:
 
 jobs:
   server:
+    if: ${{ github.actor == 'Polcaro1989' || github.actor == 'github-actions[bot]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 355
     env:
