@@ -1,0 +1,68 @@
+name: qa-wordpress-real-release-e2e
+
+on:
+  push:
+    branches:
+      - qa/hourly-checkpoints-20261209
+    paths:
+      - .github/workflows/qa-wordpress-real-release-e2e.yml
+      - tests/test-wordpress-real-release-roundtrip.sh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qa-wordpress-real-release-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  real-wordpress-private-release:
+    if: github.repository == 'Polcaro1989/devbox-01' && github.ref == 'refs/heads/qa/hourly-checkpoints-20261209'
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    env:
+      DEVBOX_STATE_REPO: ${{ github.repository }}-storage
+      DEVBOX_STATE_TOKEN: ${{ secrets.DEVBOX_STATE_TOKEN }}
+    steps:
+      - name: Checkout isolated QA branch only
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install snapshot tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends zstd gnupg
+      - name: Test real WordPress/MySQL Docker full backup and restore against PRIVATE storage
+        run: bash tests/test-wordpress-real-release-roundtrip.sh
+      - name: Remove only this run's synthetic 2.86GB QA Release
+        if: always()
+        continue-on-error: true
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json,os,urllib.request,urllib.error
+          repo=os.environ.get('DEVBOX_STATE_REPO','')
+          token=os.environ.get('DEVBOX_STATE_TOKEN','')
+          tag='devbox-qa-wordpress-e2e-'+os.environ.get('GITHUB_RUN_ID','')
+          if repo!='Polcaro1989/devbox-01-storage' or not token or not tag.split('-')[-1].isdigit():
+              print('SKIP: QA-only cleanup guard failed')
+              raise SystemExit(0)
+          endpoint='https://api.github.com/repos/'+repo+'/releases/tags/'+tag
+          headers={'Authorization':'Bearer '+token,'Accept':'application/vnd.github+json',
+                   'X-GitHub-Api-Version':'2022-11-28'}
+          try:
+              with urllib.request.urlopen(urllib.request.Request(endpoint,headers=headers),timeout=30) as resp:
+                  release=json.load(resp)
+          except urllib.error.HTTPError as exc:
+              if exc.code==404:
+                  print('PASS: no synthetic QA Release to clean')
+                  raise SystemExit(0)
+              raise
+          if release.get('tag_name')!=tag:
+              raise RuntimeError('Refusing to delete unexpected Release')
+          target='https://api.github.com/repos/'+repo+'/releases/'+str(release['id'])
+          with urllib.request.urlopen(urllib.request.Request(target,method='DELETE',headers=headers),timeout=40) as resp:
+              assert resp.status==204
+          print('PASS: removed only synthetic QA Release; customer snapshots untouched')
+          PY
