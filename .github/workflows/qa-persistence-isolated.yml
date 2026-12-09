@@ -1,0 +1,68 @@
+name: qa-persistence-isolated
+
+on:
+  push:
+    branches:
+      - qa/persistence-drill-20261209
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qa-persistence-isolated-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  regression:
+    if: github.ref == 'refs/heads/qa/persistence-drill-20261209'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout QA branch
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends zstd gnupg
+      - name: Validate test scripts and production scripts syntax
+        run: |
+          for script in scripts/*.sh tests/*.sh; do bash -n "$script"; done
+      - name: Verify encrypted Git snapshots, wrong key, corruption and branch isolation
+        run: bash tests/test-git-state.sh
+      - name: Verify immutable cross-runner fixture restoration
+        run: |
+          source_dir=$(mktemp -d)
+          target_dir=$(mktemp -d)
+          trap 'rm -rf "$source_dir" "$target_dir"' EXIT
+          bash tests/test-cross-runner-recovery.sh save "$source_dir"
+          cp "$source_dir"/{state.bundle,expected.sha256,source.boot} "$target_dir/"
+          bash tests/test-cross-runner-recovery.sh restore "$target_dir"
+      - name: Verify graceful shutdown, deadlines and automatic restart logic
+        run: |
+          bash tests/test-session-shutdown.sh
+          bash tests/test-auto-restart.sh
+      - name: Verify engine save/restore and failed-quiesce regression
+        run: bash tests/test-docker-engine-state.sh
+      - name: Verify real MySQL/PostgreSQL/Redis registered-volume restoration
+        run: bash tests/test-docker-databases.sh
+      - name: Verify registered Compose project integrity
+        run: bash tests/test-docker-project-state.sh
+
+  live-wordpress-roundtrip:
+    if: github.ref == 'refs/heads/qa/persistence-drill-20261209'
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    steps:
+      - name: Checkout QA branch
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install snapshot dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends zstd gnupg
+      - name: Run isolated live WordPress and MySQL final-save/restore acceptance test
+        run: bash tests/test-wordpress-engine-roundtrip.sh
