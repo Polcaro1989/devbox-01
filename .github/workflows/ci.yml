@@ -2,7 +2,7 @@ name: devbox-ci
 
 on:
   push:
-    branches: [main, fix/multi-project-docker-integrity]
+    branches: [main]
   workflow_dispatch:
     inputs:
       run_full_validation:
