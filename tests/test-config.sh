@@ -125,7 +125,7 @@ require_literal "$WORKFLOW" "DEVBOX_STATE_BRANCH: \${{ inputs.state_branch || 'c
 require_literal "$WORKFLOW" 'DEVBOX_STATE_BACKEND: release'
 require_literal "$WORKFLOW" "DEVBOX_STATE_COMMIT_RELEASE_POINTER: '1'"
 require_literal "$WORKFLOW" "DEVBOX_CHECKPOINT_ENABLED: '1'"
-require_literal "$WORKFLOW" "DEVBOX_CHECKPOINT_INTERVAL_SECONDS: '3600'"
+require_literal "$WORKFLOW" "DEVBOX_CHECKPOINT_INTERVAL_SECONDS: '300'"
 require_literal "$WORKFLOW" "DEVBOX_CHECKPOINT_TIMEOUT_SECONDS: '1200'"
 require_literal "$WORKFLOW" "DEVBOX_CHECKPOINT_SCRIPT: scripts/save-git-state.sh"
 require_literal "$WORKFLOW" "DEVBOX_SESSION_SECONDS: \${{ inputs.session_seconds || '19800' }}"
