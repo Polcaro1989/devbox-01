@@ -89,6 +89,7 @@ echo 'PASS: incomplete upload cannot replace the last verified committed generat
 # Each logical state branch MUST use a distinct release tag.
 export DEVBOX_STATE_BRANCH=qa-state-beta
 export DEVBOX_STATE_RELEASE_TAG=devbox-qa-state-beta
+export DEVBOX_STATE_BACKEND=release # force independent QA tag even for a tiny second profile
 export PERSIST_ROOT="$tmp/home-b"
 printf '%s\n' 'beta-only' > "$tmp/home-b/beta.txt"
 bash "$tmp/scripts/save-git-state.sh"
