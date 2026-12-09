@@ -1,0 +1,78 @@
+name: qa-lifecycle-5sec
+
+on:
+  push:
+    branches:
+      - qa/e2e-5sec-20261209
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: qa-lifecycle-5sec-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  deadline-save-dispatch:
+    if: github.repository == 'Polcaro1989/devbox-01' && github.ref == 'refs/heads/qa/e2e-5sec-20261209'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DEVBOX_NAME: qa-five-seconds-20261209
+      DEVBOX_STATE_REPO: ${{ github.repository }}-storage
+      DEVBOX_STATE_TOKEN: ${{ secrets.DEVBOX_STATE_TOKEN }}
+      DEVBOX_STATE_PASSWORD: qa-synthetic-lifecycle-five-seconds-only-not-customer
+      DEVBOX_STATE_BRANCH: qa-e2e-5sec-state-20261209
+      DEVBOX_STATE_BACKEND: git
+      DEVBOX_STATE_RELEASE_TAG: qa-lifecycle-5sec-20261209
+      DEVBOX_FULL_DOCKER_STATE: '0'
+      DEVBOX_CHECKPOINT_ENABLED: '0'
+      DEVBOX_SESSION_SECONDS: '5'
+      DEVBOX_STOP_POLL_SECONDS: '1'
+      DEVBOX_SESSION_CONTROL_DIR: ${{ runner.temp }}/qa-session-five
+      PERSIST_ROOT: ${{ runner.temp }}/qa-user-five
+      PERSIST_LOCK_FILE: ${{ runner.temp }}/qa-five.lock
+    steps:
+      - name: Checkout unchanged production save/restore/dispatch scripts from QA branch
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends zstd gnupg
+      - name: Prepare synthetic persistent state and 5s service deadline
+        run: |
+          set -Eeuo pipefail
+          mkdir -p "$PERSIST_ROOT/site" "$DEVBOX_SESSION_CONTROL_DIR"
+          printf 'qa-lifecycle\n' > "$PERSIST_ROOT/site/site-origin.txt"
+          printf 'qa-final-five-seconds\n' > "$PERSIST_ROOT/site/site-state.txt"
+          (cd "$PERSIST_ROOT/site" && sha256sum site-origin.txt site-state.txt > site-hash.sha256)
+          echo "DEVBOX_SESSION_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+      - name: Wait exactly five seconds and detect production deadline end
+        run: |
+          set -Eeuo pipefail
+          before="$(date +%s)"
+          bash scripts/state-session-loop.sh
+          after="$(date +%s)"
+          test "$(cat "$DEVBOX_SESSION_CONTROL_DIR/devbox-session-end-reason-$GITHUB_RUN_ID")" = deadline
+          elapsed=$((after-before))
+          test "$elapsed" -ge 4 && test "$elapsed" -le 8
+          echo "PASS: five-second expiry, observed elapsed=${elapsed}s"
+      - name: Final encrypted persistent Git save and REAL push to QA-only storage branch
+        run: |
+          set -Eeuo pipefail
+          DEVBOX_FINAL_SAVE=1 bash scripts/save-git-state.sh
+          bash scripts/restore-git-state.sh --audit
+          echo 'PASS: final save published, remote snapshot audited, previous state safe'
+      - name: Issue real automatic restart ONLY after successful verified final save
+        if: success()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DEVBOX_WORKFLOW_FILE: actions-desktop.yml
+        run: |
+          set -Eeuo pipefail
+          bash scripts/restart-actions-server.sh
+          echo 'PASS: real GitHub workflow_dispatch to a fresh independent receiver'
