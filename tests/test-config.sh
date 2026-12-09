@@ -122,7 +122,14 @@ require_literal "$WORKFLOW" 'DEVBOX_GIT_TOKEN: ${{ secrets.DEVBOX_GIT_TOKEN }}'
 require_literal "$WORKFLOW" 'bash scripts/configure-github-git.sh'
 require_literal "$WORKFLOW" 'DEVBOX_STATE_PASSWORD: ${{ secrets.DEVBOX_STATE_PASSWORD }}'
 require_literal "$WORKFLOW" "DEVBOX_STATE_BRANCH: \${{ inputs.state_branch || 'container_wordpress_2027' }}"
-require_literal "$WORKFLOW" 'DEVBOX_STATE_BACKEND: git'
+require_literal "$WORKFLOW" 'DEVBOX_STATE_BACKEND: release'
+require_literal "$WORKFLOW" "DEVBOX_STATE_COMMIT_RELEASE_POINTER: '1'"
+require_literal "$WORKFLOW" "DEVBOX_CHECKPOINT_ENABLED: '1'"
+require_literal "$WORKFLOW" "DEVBOX_CHECKPOINT_INTERVAL_SECONDS: '3600'"
+require_literal "$WORKFLOW" "DEVBOX_CHECKPOINT_TIMEOUT_SECONDS: '1200'"
+require_literal "$WORKFLOW" "DEVBOX_CHECKPOINT_SCRIPT: scripts/save-git-state.sh"
+require_literal "$WORKFLOW" "DEVBOX_SESSION_SECONDS: '19800'"
+require_literal "$WORKFLOW" 'DEVBOX_STATE_RELEASE_TAG: devbox-state-'
 require_literal "$WORKFLOW" 'persist-credentials: false'
 require_literal "$WORKFLOW" "DEVBOX_NAME: \${{ inputs.devbox_name || 'devbox-01' }}"
 require_literal "$WORKFLOW" 'DEVBOX_IDENTITY_ROOT: /home/runner/.devbox-identities/'
@@ -333,15 +340,22 @@ for text in 'manifest.sha256' 'content.sha256' 'verify_digest "$payload_dir/mani
 done
 
 STATE_LOOP=scripts/state-session-loop.sh
-for text in 'DEVBOX_SESSION_SECONDS:-18000' 'DEVBOX_SESSION_CONTROL_DIR:-/tmp' 'devbox-stop-requested-$RUN_ID' 'devbox-session-end-reason-$RUN_ID' 'request_run_id' 'trap on_signal INT TERM'; do
+for text in 'DEVBOX_SESSION_SECONDS:-19800' 'DEVBOX_SESSION_CONTROL_DIR:-/tmp' 'devbox-stop-requested-$RUN_ID' 'devbox-session-end-reason-$RUN_ID' 'request_run_id' 'trap on_signal INT TERM'; do
   require_literal "$STATE_LOOP" "$text"
 done
 STOP_REQUEST=scripts/request-session-stop.sh
 for text in 'devbox-current-run-id' 'devbox-stop-requested-$run_id' 'mv -f "$tmp_file" "$stop_file"' 'Graceful stop requested for run $run_id'; do
   require_literal "$STOP_REQUEST" "$text"
 done
-if grep -Eq 'save-git-state\.sh|save_checkpoint' "$STATE_LOOP"; then
-  fail 'session loop must not publish periodic or duplicate backups'
+# Scheduler must invoke a bounded periodic save but never attempt a
+# second final save. Final persistence remains the workflow's responsibility.
+require_literal "$STATE_LOOP" 'DEVBOX_CHECKPOINT_ENABLED'
+require_literal "$STATE_LOOP" 'DEVBOX_CHECKPOINT_INTERVAL_SECONDS:-3600'
+require_literal "$STATE_LOOP" 'DEVBOX_CHECKPOINT_TIMEOUT_SECONDS:-1200'
+require_literal "$STATE_LOOP" 'DEVBOX_FINAL_SAVE=0 timeout'
+require_literal "$STATE_LOOP" 'CHECKPOINT_SCRIPT'
+if grep -Fq 'DEVBOX_FINAL_SAVE=1' "$STATE_LOOP"; then
+  fail 'session loop must not publish the final snapshot twice'
 fi
 require_literal "$WORKFLOW" 'DEVBOX_SESSION_STARTED_AT='
 require_literal "$WORKFLOW" 'Final persistent state save'
