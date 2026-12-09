@@ -70,7 +70,7 @@ docker pull mysql:8.4
 docker run -d --name qa-hot-restore-db -e MYSQL_ROOT_PASSWORD=qa-hot-root-pass mysql:8.4 >/dev/null
 ready=0
 for n in $(seq 1 90); do
-  if docker exec qa-hot-restore-db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqladmin ping -uroot' >/dev/null 2>&1; then
+  if docker exec qa-hot-restore-db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -N -s -uroot -e 'SELECT 1'' >/dev/null 2>&1; then
     ready=1
     break
   fi
