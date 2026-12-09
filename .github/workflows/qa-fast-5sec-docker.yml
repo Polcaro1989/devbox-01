@@ -50,7 +50,7 @@ jobs:
           docker builder prune -a --force
           docker pull alpine:3.23
           docker volume create qa_five_sec_docker_volume
-          docker run -d --name qa-five-sec-docker-container --mount type=volume,source=qa_five_sec_docker_volume,target=/data alpine:3.23 sleep 36000
+          docker run -d --name qa-five-sec-docker-container --mount type=volume,source=qa_five_sec_docker_volume,target=/data alpine:3.23 sh -c 'trap "exit 0" TERM INT; while :; do sleep 300 & wait $!; done'
           echo 'qa-five-sec-docker' > "$PERSIST_ROOT/site/site-origin.txt"
           echo 'before' > "$PERSIST_ROOT/site/site-state.txt"
           echo 'before' | docker exec -i qa-five-sec-docker-container sh -c 'cat > /data/persisted.txt'
