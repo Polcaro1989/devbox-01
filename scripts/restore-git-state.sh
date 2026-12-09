@@ -52,10 +52,14 @@ if [[ "$STATE_BACKEND" == "git" || "${DEVBOX_STATE_COMMIT_RELEASE_POINTER:-0}" =
       pointer_tag="$(sed -n '2s/^release_tag=//p' "$pointer_file")"
       pointer_generation="$(sed -n '3s/^generation=//p' "$pointer_file")"
       pointer_content_hash="$(sed -n '4s/^content_sha256=//p' "$pointer_file")"
+      expected_pointer_tag="$STATE_RELEASE_TAG"
+      if [[ "$pointer_format" == 'format=devbox-rotating-pointer-v1' ]]; then
+        expected_pointer_tag="$STATE_RELEASE_TAG-g$pointer_generation"
+      fi
       if [[ "$pointer_format" != 'format=devbox-release-pointer-v1' &&
-            "$pointer_format" != 'format=devbox-chunk-pointer-v1' ||
-
-            "$pointer_tag" != "$STATE_RELEASE_TAG" ||
+            "$pointer_format" != 'format=devbox-chunk-pointer-v1' &&
+            "$pointer_format" != 'format=devbox-rotating-pointer-v1' ||
+            "$pointer_tag" != "$expected_pointer_tag" ||
             ! "$pointer_generation" =~ ^[0-9a-f]{32}$ ||
             ! "$pointer_content_hash" =~ ^[0-9a-f]{64}$ ||
             "$(wc -l < "$pointer_file")" -ne 4 ]]; then
@@ -66,7 +70,10 @@ if [[ "$STATE_BACKEND" == "git" || "${DEVBOX_STATE_COMMIT_RELEASE_POINTER:-0}" =
         echo 'Release pointer requires authorized remote asset access.' >&2
         exit 1
       }
-      if [[ "$pointer_format" == 'format=devbox-chunk-pointer-v1' ]]; then
+      if [[ "$pointer_format" == 'format=devbox-rotating-pointer-v1' ]]; then
+        state_fetch_rotating_to_dir "$payload_dir" "$pointer_tag" "$pointer_generation"
+        snapshot_is_incremental=1
+      elif [[ "$pointer_format" == 'format=devbox-chunk-pointer-v1' ]]; then
         state_fetch_incremental_to_dir "$payload_dir" "$pointer_generation"
         snapshot_is_incremental=1
       else

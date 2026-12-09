@@ -234,10 +234,32 @@ def incremental_fetch(store, destination, generation):
         manifest["content_sha256"] + "  snapshot.tar\n")
     return manifest["content_sha256"]
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from rotating_release import rotating_publish, rotating_fetch, rotating_index, rotating_digest
+
 def main():
     command, tag, directory = sys.argv[1:4]
     requested_generation = sys.argv[4] if len(sys.argv) > 4 else ""
     store = Store(os.environ["DEVBOX_STATE_REPO"], os.environ["DEVBOX_STATE_TOKEN"], tag)
+    rotating_source_tag = sys.argv[5] if len(sys.argv) > 5 else ""
+    if command.startswith("rotating-"):
+        open_tag = lambda ref: Store(os.environ["DEVBOX_STATE_REPO"],
+                                     os.environ["DEVBOX_STATE_TOKEN"], ref)
+        if command == "rotating-index":
+            mapping = rotating_index(open_tag, tag, rotating_source_tag, requested_generation)
+            for asset_name, source_tag in sorted(mapping.items()):
+                print(asset_name + "\t" + source_tag)
+        elif command == "rotating-publish":
+            new_tag, generation = rotating_publish(
+                open_tag, tag, Path(directory), rotating_source_tag, requested_generation)
+            print(new_tag + " " + generation)
+        elif command == "rotating-fetch":
+            rotating_fetch(open_tag, tag, Path(directory), rotating_source_tag, requested_generation)
+        elif command == "rotating-digest":
+            print(rotating_digest(open_tag, tag, rotating_source_tag, requested_generation))
+        else:
+            raise ValueError("Unknown rotating Release operation")
+        return 0
     if command == "incremental-assets":
         for name in sorted(incremental_assets(store)):
             print(name)

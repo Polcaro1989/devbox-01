@@ -59,6 +59,8 @@ jobs:
           python3 tests/test-release-store.py
           python3 tests/test-incremental-archive.py
           python3 tests/test-incremental-release-store.py
+          python3 tests/test-rotating-releases.py
+          bash tests/test-rotating-pointer-e2e.sh
           bash tests/test-incremental-pointer-e2e.sh
           bash tests/test-multi-project-branches.sh
           source_dir=$(mktemp -d)

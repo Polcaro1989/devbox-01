@@ -109,6 +109,10 @@ if [[ "${DEVBOX_INCREMENTAL_BACKEND:-0}" == 1 ]]; then
   state_has_gh_api || { echo 'Incremental backend requires GitHub Release access.' >&2; exit 1; }
   incremental_mode=1
 fi
+rotating_mode=0
+if (( incremental_mode )) && [[ "${DEVBOX_INCREMENTAL_RELEASE_ROTATION:-0}" == 1 ]]; then
+  rotating_mode=1
+fi
 
 if (( incremental_mode )); then
   archive="$work_dir/snapshot.tar"
@@ -119,16 +123,28 @@ if (( incremental_mode )); then
   tar -tf "$archive" >/dev/null
   echo "METRIC: incremental source archive seconds=$((SECONDS - phase_started))"
 
+  previous_tag=''
+  previous_generation=''
   probe_repo="$work_dir/previous-pointer"
   git -C "$work_dir" init -q previous-pointer
   git -C "$probe_repo" remote add origin "$remote_url"
   if state_probe_branch "$probe_repo"; then
     pointer_hash="$(state_git_read_content_hash "$probe_repo")"
-    pointer_type="$(git -C "$probe_repo" show FETCH_HEAD:release-pointer.txt 2>/dev/null | sed -n '1p' || true)"
-    if [[ "$pointer_type" == 'format=devbox-chunk-pointer-v1' && "$pointer_hash" == "$content_hash" ]]; then
-      pointer_generation="$(git -C "$probe_repo" show FETCH_HEAD:release-pointer.txt | sed -n '3s/^generation=//p')"
-      if [[ "$pointer_generation" =~ ^[0-9a-f]{32}$ ]]; then
-        remote_hash="$(state_release_incremental_digest "$pointer_generation")"
+    pointer_file="$(git -C "$probe_repo" show FETCH_HEAD:release-pointer.txt 2>/dev/null || true)"
+    pointer_type="$(printf '%s\n' "$pointer_file" | sed -n '1p')"
+    if [[ "$pointer_type" == 'format=devbox-chunk-pointer-v1' ||
+          "$pointer_type" == 'format=devbox-rotating-pointer-v1' ]]; then
+      previous_tag="$(printf '%s\n' "$pointer_file" | sed -n '2s/^release_tag=//p')"
+      previous_generation="$(printf '%s\n' "$pointer_file" | sed -n '3s/^generation=//p')"
+      [[ "$previous_generation" =~ ^[0-9a-f]{32}$ ]] || {
+        echo 'Invalid previous incremental generation ID.' >&2; exit 1;
+      }
+      if [[ "$pointer_hash" == "$content_hash" ]]; then
+        if [[ "$pointer_type" == 'format=devbox-rotating-pointer-v1' ]]; then
+          remote_hash="$(state_release_rotating_digest "$previous_tag" "$previous_generation")"
+        else
+          remote_hash="$(state_release_incremental_digest "$previous_generation")"
+        fi
         if [[ "$remote_hash" == "$content_hash" ]]; then
           echo 'PASS: incremental snapshot unchanged, immutable verified pointer retained.'
           exit 0
@@ -142,21 +158,41 @@ if (( incremental_mode )); then
 
   staged="$work_dir/incremental"
   mkdir -p "$staged"
-  state_release_incremental_assets > "$work_dir/known-assets.txt"
+  if (( rotating_mode )); then
+    # Source tags are bound to this project's base Release prefix and validated
+    # before publication. Historical V3 generations migrate without reupload.
+    state_release_rotating_index "$previous_tag" "$previous_generation" > "$work_dir/known-locations.tsv"
+    cut -f1 "$work_dir/known-locations.tsv" > "$work_dir/known-assets.txt"
+  else
+    state_release_incremental_assets > "$work_dir/known-assets.txt"
+  fi
   phase_started=$SECONDS
   python3 "$SCRIPT_DIR/incremental_archive.py" stage "$archive" "$staged" "$work_dir/known-assets.txt"
   echo "METRIC: incremental staging seconds=$((SECONDS - phase_started))"
   phase_started=$SECONDS
-  committed_generation="$(state_publish_incremental_from_dir "$staged" | tail -n 1)"
-  [[ "$committed_generation" =~ ^[0-9a-f]{32}$ ]] || {
-    echo 'Incremental Release generation not committed; refusing Git pointer.' >&2; exit 1;
-  }
+  if (( rotating_mode )); then
+    read -r published_tag committed_generation < <(
+      state_publish_rotating_from_dir "$staged" "$previous_tag" "$previous_generation"
+    )
+    [[ "$published_tag" == "$STATE_RELEASE_TAG"-g* &&
+       "$committed_generation" =~ ^[0-9a-f]{32}$ ]] || {
+      echo 'Rotating Release did not confirm immutable destination and generation.' >&2; exit 1;
+    }
+    pointer_format=devbox-rotating-pointer-v1
+  else
+    committed_generation="$(state_publish_incremental_from_dir "$staged" | tail -n 1)"
+    [[ "$committed_generation" =~ ^[0-9a-f]{32}$ ]] || {
+      echo 'Incremental Release generation not committed; refusing Git pointer.' >&2; exit 1;
+    }
+    published_tag="$STATE_RELEASE_TAG"
+    pointer_format=devbox-chunk-pointer-v1
+  fi
   echo "METRIC: incremental upload seconds=$((SECONDS - phase_started))"
   publish_dir="$work_dir/release-pointer"
   mkdir -p "$publish_dir"
   cat > "$publish_dir/release-pointer.txt" <<EOF
-format=devbox-chunk-pointer-v1
-release_tag=$STATE_RELEASE_TAG
+format=$pointer_format
+release_tag=$published_tag
 generation=$committed_generation
 content_sha256=$content_hash
 EOF

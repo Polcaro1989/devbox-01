@@ -132,6 +132,7 @@ require_literal "$WORKFLOW" "DEVBOX_CHECKPOINT_SCRIPT: scripts/save-git-state.sh
 require_literal "$WORKFLOW" "DEVBOX_SESSION_SECONDS: \${{ inputs.session_seconds || '19800' }}"
 require_literal "$WORKFLOW" 'DEVBOX_TEST_CYCLE:'
 require_literal "$WORKFLOW" 'DEVBOX_INCREMENTAL_BACKEND:'
+require_literal "$WORKFLOW" "DEVBOX_INCREMENTAL_RELEASE_ROTATION: '1'"
 require_literal "$WORKFLOW" 'DEVBOX_DOCKER_HOT_SNAPSHOT:'
 require_literal "$WORKFLOW" 'DEVBOX_STATE_RELEASE_TAG: devbox-state-'
 require_literal "$WORKFLOW" 'persist-credentials: false'
