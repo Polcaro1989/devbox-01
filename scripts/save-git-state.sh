@@ -206,9 +206,32 @@ chunks=$chunk_count
 EOF
 
 if (( use_release == 1 )); then
-  state_publish_release_from_dir "$publish_dir"
+  committed_generation="$(state_publish_release_from_dir "$publish_dir" | tail -n 1)"
   echo "Persistent state saved successfully to GitHub Release ($STATE_RELEASE_TAG): $encrypted_size encrypted bytes in $chunk_count chunk(s)."
-else
+  if [[ "${DEVBOX_STATE_COMMIT_RELEASE_POINTER:-0}" != 1 ]]; then
+    exit 0
+  fi
+  [[ "$committed_generation" =~ ^[0-9a-f]{32}$ ]] || {
+    echo 'Release did not confirm an immutable generation ID; refusing Git pointer publication.' >&2
+    exit 1
+  }
+  # The Git branch now tracks only small immutable Release pointers. Large
+  # Docker snapshots remain in verified Release assets, not in Git history.
+  pointer_dir="$work_dir/release-pointer"
+  mkdir -p "$pointer_dir"
+  cat > "$pointer_dir/release-pointer.txt" <<EOF
+format=devbox-release-pointer-v1
+release_tag=$STATE_RELEASE_TAG
+generation=$committed_generation
+content_sha256=$content_hash
+EOF
+  publish_dir="$pointer_dir"
+fi
+
+if [[ "${DEVBOX_STATE_COMMIT_RELEASE_POINTER:-0}" == 1 && "$STATE_BACKEND" == release ]]; then
+  echo 'Explicit Release backend does not publish a Git pointer.' >&2
+fi
+
   publish_repo="$work_dir/publish-repo"
   mkdir -p "$publish_repo"
   git -C "$publish_repo" init -q
@@ -253,5 +276,4 @@ else
   git -C "$publish_repo" push -q origin "refs/heads/$STATE_BRANCH:refs/heads/$STATE_BRANCH"
   echo "METRIC: git push seconds=$((SECONDS - phase_started)) bytes=$encrypted_size"
 
-  echo "Persistent state saved successfully to Git branch ($STATE_BRANCH): $encrypted_size encrypted bytes in $chunk_count chunk(s)."
-fi
+  echo "Persistent state saved successfully to Git branch ($STATE_BRANCH): verified generation in commit $new_commit."
