@@ -91,3 +91,19 @@ cmp "$PERSIST_ROOT/project/data.txt" "$tmp/restored/project/data.txt"
 cmp "$PERSIST_ROOT/project/static.bin" "$tmp/restored/project/static.bin"
 cmp "$QA_VOLUME_MOUNT/upload.jpg" "$tmp/restored-volume/upload.jpg"
 echo "PASS: no Docker stop, incremental first=$first second=$second, MySQL online dump, volumes, rollback and replay"
+
+# Progression: a fresh GitHub runner/session MUST start its own complete
+# incremental baseline even if the restored home contains old .snar metadata.
+mkdir -p "$tmp/out-next"
+GITHUB_RUN_ID=9876 QA_OUT="$tmp/out-next" bash "$root/scripts/save-online-checkpoint.sh"
+[[ -s "$tmp/out-next/1/user-home.tar.zst" ]] || {
+  echo 'FAIL: new session did not initialize first checkpoint' >&2; exit 1;
+}
+[[ "$(cat "$PERSIST_ROOT/.devbox-online-control/sequence")" == 1 ]] || {
+  echo 'FAIL: new runner inherited an old checkpoint sequence' >&2; exit 1;
+}
+new_first="$(stat -c '%s' "$tmp/out-next/1/user-home.tar.zst")"
+((new_first > first / 2)) || {
+  echo "FAIL: new session started with stale incremental inventory: $new_first" >&2; exit 1;
+}
+echo 'PASS: new runner starts a fresh independent incremental baseline'
