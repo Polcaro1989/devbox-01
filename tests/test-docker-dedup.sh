@@ -18,6 +18,7 @@ PY
 export DEVBOX_MACHINE_ROOT="$tmp/machine"
 export DEVBOX_DOCKER_SERVICE_CONTROL=0
 export DEVBOX_INCREMENTAL_BACKEND=1
+export DEVBOX_INCREMENTAL_CHUNK_BYTES=1048576
 export DEVBOX_FINAL_SAVE=0
 bash "$root/scripts/docker-engine-state.sh" save "$tmp/state" >/dev/null
 test -f "$tmp/state/engine.tar"
