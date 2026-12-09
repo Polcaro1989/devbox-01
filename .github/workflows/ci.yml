@@ -3,6 +3,8 @@ name: devbox-ci
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -44,6 +46,10 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends zstd gnupg
           bash tests/test-git-state.sh
+          bash tests/test-hourly-checkpoints.sh
+          bash tests/test-hourly-git-roundtrip.sh
+          bash tests/test-release-pointer-e2e.sh
+          bash tests/test-release-backend-integration.sh
           bash tests/test-system-delta-state.sh
           python3 tests/test-release-store.py
           source_dir=$(mktemp -d)
