@@ -12,6 +12,8 @@ fi
 
 session_seconds="${DEVBOX_SESSION_SECONDS:-19800}"
 test_cycle="${DEVBOX_TEST_CYCLE:-0}"
+qa_fixture="${DEVBOX_QA_FIXTURE:-0}"
+[[ "$qa_fixture" == 0 || "$qa_fixture" == 1 ]] || { echo 'Invalid QA fixture toggle' >&2; exit 2; }
 [[ "$session_seconds" =~ ^[1-9][0-9]{0,6}$ && "$test_cycle" =~ ^[0-9]$ ]] || {
   echo 'Invalid session or short smoke cycle counter.' >&2; exit 2;
 }
@@ -37,10 +39,10 @@ git check-ref-format --branch "$DEVBOX_STATE_BRANCH" >/dev/null
 api_url="${GITHUB_API_URL:-https://api.github.com}"
 workflow_file="${DEVBOX_WORKFLOW_FILE:-actions-desktop.yml}"
 payload="$(
-  python3 - "$GITHUB_REF_NAME" "$DEVBOX_NAME" "$DEVBOX_STATE_BRANCH" "$session_seconds" "$next_test_cycle" <<'PY'
+  python3 - "$GITHUB_REF_NAME" "$DEVBOX_NAME" "$DEVBOX_STATE_BRANCH" "$session_seconds" "$next_test_cycle" "$qa_fixture" <<'PY'
 import json
 import sys
-ref, devbox_name, state_branch, session_seconds, test_cycle = sys.argv[1:6]
+ref, devbox_name, state_branch, session_seconds, test_cycle, qa_fixture = sys.argv[1:7]
 print(json.dumps({
     "ref": ref,
     "inputs": {
@@ -48,6 +50,7 @@ print(json.dumps({
         "state_branch": state_branch,
         "session_seconds": session_seconds,
         "test_cycle": test_cycle,
+        "qa_fixture": qa_fixture == "1",
     },
 }, separators=(",", ":")))
 PY
