@@ -2,7 +2,7 @@ name: devbox-ci
 
 on:
   push:
-    branches: [main, fix/rotating-incremental-releases]
+    branches: [main]
   workflow_dispatch:
     inputs:
       run_full_validation:
