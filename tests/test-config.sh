@@ -324,13 +324,16 @@ for text in 'system-delta-v2.tar.zst' 'DEVBOX_SYSTEM_BASELINE_MARKER' '-cnewer' 
 done
 
 STATE_SAVE=scripts/save-git-state.sh
-for text in 'flock -w 300' 'bash "$SCRIPT_DIR/system-delta-state.sh" save' 'tar --zstd' 'gpg --batch' 'sha256sum' 'split -b' 'checkout -q --orphan' 'push -q --force' 'manifest.sha256' 'content.sha256' '2100000000' 'apt-packages.txt'; do
+for text in 'flock -w 300' 'bash "$SCRIPT_DIR/system-delta-state.sh" save' 'tar --zstd' 'gpg --batch' 'sha256sum' 'split -b' 'checkout -q --orphan' 'push -q origin' 'manifest.sha256' 'content.sha256' '2100000000' 'apt-packages.txt'; do
   require_literal "$STATE_SAVE" "$text"
 done
 verify_line=$(grep -nF -- '--decrypt "$encrypted"' "$STATE_SAVE" | head -n1 | cut -d: -f1 || true)
-push_line=$(grep -nF 'push -q --force' "$STATE_SAVE" | head -n1 | cut -d: -f1 || true)
+push_line=$(grep -nF 'push -q origin' "$STATE_SAVE" | head -n1 | cut -d: -f1 || true)
+if grep -Fq -- '--force' "$STATE_SAVE"; then
+  fail 'validated snapshots must never force-push over historical state commits'
+fi
 if [[ -z "$verify_line" || -z "$push_line" ]] || ! (( verify_line < push_line )); then
-  fail 'new state must be decrypted/verified before force-pushing over the previous state'
+  fail 'new state must be decrypted/verified before the fast-forward push'
 fi
 
 STATE_RESTORE=scripts/restore-git-state.sh
