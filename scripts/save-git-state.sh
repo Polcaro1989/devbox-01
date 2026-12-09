@@ -345,6 +345,7 @@ fi
 
 fi # incremental_mode; both transports publish one tiny immutable Git pointer
 if (( incremental_mode )); then
+  publish_started=$SECONDS
   state_bytes="$(stat -c '%s' "$archive")"
 else
   state_bytes="$encrypted_size"
