@@ -111,3 +111,44 @@ with tempfile.TemporaryDirectory() as path:
     else:
         raise AssertionError("Corrupted block source tag accepted")
     print("PASS: cross-project source isolation and manifest tampering fail closed")
+
+# Upgrade compatibility: existing V3 Release with all blobs in one tag becomes
+# source for a new rotated V4 generation without a full archive reupload.
+with tempfile.TemporaryDirectory() as d:
+    base="devbox-state-legacy-migration"
+    path=Path(d)
+    (path/"project").mkdir()
+    (path/"project"/"db").write_bytes(b"client-data-"*10000)
+    archive=path/"legacy.tar"
+    with tarfile.open(archive,"w") as tar:
+        tar.add(path/"project",arcname="project")
+    staged=path/"legacy-stage"
+    stage(archive,staged,os.environ["DEVBOX_STATE_PASSWORD"],maximum=8192)
+    shared={}
+    def open_old(tag):
+        return MemoryRelease(shared,tag)
+    legacy_store=open_old(base)
+    legacy_release=legacy_store.create()
+    previous_generation="b"*32
+    for block in staged.glob("*.gpg"):
+        legacy_store.upload(legacy_release,block.name,block)
+    legacy_store.upload(legacy_release,"g"+previous_generation+"-chunks.json",staged/"chunks.json")
+    legacy_store.commit(legacy_release,previous_generation)
+    known=rotating_index(open_old,base,base,previous_generation)
+    assert known and set(known.values())=={base}
+    (path/"project"/"new.txt").write_text("second-generation\n")
+    new_archive=path/"rotated.tar"
+    with tarfile.open(new_archive,"w") as tar:
+        tar.add(path/"project",arcname="project")
+    new_stage=path/"rotated-stage"
+    stage(new_archive,new_stage,os.environ["DEVBOX_STATE_PASSWORD"],
+          known=known.keys(),maximum=8192)
+    new_tag,new_generation=rotating_publish(open_old,base,new_stage,base,previous_generation)
+    out=path/"migrated"
+    rotating_fetch(open_old,base,out,new_tag,new_generation)
+    assert (out/"snapshot.tar").read_bytes()==new_archive.read_bytes()
+    original=path/"old"
+    rotating_fetch(open_old,base,original,base,previous_generation)
+    assert (original/"snapshot.tar").read_bytes()==archive.read_bytes()
+    print("PASS: old V3 generation upgrades to rotated V4 without losing historical recovery")
+
