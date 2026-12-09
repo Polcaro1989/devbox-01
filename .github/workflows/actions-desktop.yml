@@ -58,6 +58,7 @@ jobs:
       DEVBOX_STATE_COMMIT_RELEASE_POINTER: '1'
       DEVBOX_STATE_RELEASE_TAG: devbox-state-${{ inputs.devbox_name || 'devbox-01' }}-${{ inputs.state_branch || 'container_wordpress_2027' }}
       DEVBOX_INCREMENTAL_BACKEND: '1'
+      DEVBOX_INCREMENTAL_RELEASE_ROTATION: '1'
       DEVBOX_DOCKER_HOT_SNAPSHOT: '1'
       DEVBOX_COW_SIZE_GB: '40'
       DEVBOX_CHECKPOINT_ENABLED: '1'
