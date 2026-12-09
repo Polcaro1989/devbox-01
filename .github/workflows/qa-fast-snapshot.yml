@@ -1,0 +1,37 @@
+name: qa-fast-snapshot
+on:
+  push:
+    branches: [qa/fast-snapshot-20261209]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: qa-fast-snapshot
+  cancel-in-progress: true
+jobs:
+  fast-snapshot-regression:
+    if: github.ref == 'refs/heads/qa/fast-snapshot-20261209'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install state tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends zstd gnupg
+      - name: Syntax
+        run: |
+          for script in scripts/*.sh tests/*.sh; do bash -n "$script"; done
+          python3 -m py_compile scripts/release_store.py
+      - name: TDD measured archive, full encryption and independent recovery
+        run: bash tests/test-fast-snapshot.sh
+      - name: Full Git state, partial digest regression
+        run: bash tests/test-git-state.sh
+      - name: Release-backed pointer, historical recovery and interruption
+        run: bash tests/test-release-pointer-e2e.sh
+      - name: Docker engine and database regression
+        run: |
+          bash tests/test-docker-engine-state.sh
+          bash tests/test-docker-databases.sh
