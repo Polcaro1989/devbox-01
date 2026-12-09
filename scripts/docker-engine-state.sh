@@ -84,6 +84,16 @@ relative_paths=(
   "etc/docker"
   "etc/containerd"
 )
+# Preserve unchanged Docker bytes across generations. Compressing an entire
+# multi-GB engine tar before chunking changes downstream compressed bytes even
+# after one tiny database edit, defeating content-addressed deduplication.
+engine_archive_name=engine.tar.zst
+tar_write_args=(-I "zstd -T0 -$docker_zstd_level")
+if [[ "${DEVBOX_INCREMENTAL_BACKEND:-0}" == 1 ]]; then
+  engine_archive_name=engine.tar
+  tar_write_args=(--sort=name)
+fi
+
 
 case "$mode" in
   hot-save)
@@ -122,14 +132,19 @@ case "$mode" in
     [[ "${#present[@]}" -gt 0 ]] || {
       echo 'Empty Docker COW snapshot is invalid.' >&2; exit 1;
     }
-    tmp="$state_dir/engine.tar.zst.tmp"
-    archive="$state_dir/engine.tar.zst"
+    tmp="$state_dir/$engine_archive_name.tmp"
+    archive="$state_dir/$engine_archive_name"
     rm -f "$tmp"
     started=$SECONDS
-    run_root tar -I "zstd -T0 -$docker_zstd_level" --acls --xattrs --numeric-owner -cpf "$tmp" -C "$view" "${present[@]}"
+    run_root tar "${tar_write_args[@]}" --acls --xattrs --numeric-owner -cpf "$tmp" -C "$view" "${present[@]}"
     run_root chown "$(id -u):$(id -g)" "$tmp" 2>/dev/null || true
     mv "$tmp" "$archive"
-    (cd "$state_dir" && sha256sum engine.tar.zst > engine.sha256)
+    (cd "$state_dir" && sha256sum "$engine_archive_name" > engine.sha256)
+    if [[ "$engine_archive_name" == engine.tar ]]; then
+      rm -f "$state_dir/engine.tar.zst"
+    else
+      rm -f "$state_dir/engine.tar"
+    fi
     docker info >/dev/null
     echo "METRIC: live Docker COW compression seconds=$((SECONDS - started))"
     echo 'PASS: Docker COW checkpoint published locally with running services uninterrupted.'
@@ -183,19 +198,24 @@ case "$mode" in
 
     printf 'docker_active=%s\ncontainerd_active=%s\n' "$docker_active" "$containerd_active" > "$state_dir/services.env"
 
-    tmp="$state_dir/engine.tar.zst.tmp"
-    archive="$state_dir/engine.tar.zst"
+    tmp="$state_dir/$engine_archive_name.tmp"
+    archive="$state_dir/$engine_archive_name"
     rm -f "$tmp"
     engine_archive_started=$SECONDS
     if (( ${#present[@]} > 0 )); then
-      run_root tar -I "zstd -T0 -$docker_zstd_level" --acls --xattrs --numeric-owner -cpf "$tmp" -C "$machine_root" "${present[@]}"
+      run_root tar "${tar_write_args[@]}" --acls --xattrs --numeric-owner -cpf "$tmp" -C "$machine_root" "${present[@]}"
     else
-      tar -I "zstd -T0 -$docker_zstd_level" -cpf "$tmp" --files-from /dev/null
+      tar "${tar_write_args[@]}" -cpf "$tmp" --files-from /dev/null
     fi
-    echo "METRIC: Docker archive compression level=$docker_zstd_level seconds=$((SECONDS - engine_archive_started))"
+    echo "METRIC: Docker archive format=$engine_archive_name seconds=$((SECONDS - engine_archive_started))"
     run_root chown "$(id -u):$(id -g)" "$tmp" 2>/dev/null || true
     mv "$tmp" "$archive"
-    (cd "$state_dir" && sha256sum engine.tar.zst > engine.sha256)
+    (cd "$state_dir" && sha256sum "$engine_archive_name" > engine.sha256)
+    if [[ "$engine_archive_name" == engine.tar ]]; then
+      rm -f "$state_dir/engine.tar.zst"
+    else
+      rm -f "$state_dir/engine.tar"
+    fi
 
     # The terminating runner never needs to serve traffic again. Restarting
     # Docker here can fail on a port binding and prevent the outer Git publish.
@@ -210,9 +230,18 @@ case "$mode" in
     echo 'PASS: Docker/containerd engine state saved'
     ;;
   restore)
-    [[ -f "$state_dir/engine.tar.zst" && -f "$state_dir/engine.sha256" ]] || {
-      echo 'Docker engine snapshot is missing.' >&2
+    [[ -f "$state_dir/engine.sha256" ]] || {
+      echo 'Docker engine snapshot manifest is missing.' >&2
       exit 1
+    }
+    read -r engine_digest engine_filename < "$state_dir/engine.sha256"
+    case "$engine_filename" in
+      engine.tar) engine_read_options=() ;;
+      engine.tar.zst) engine_read_options=(--zstd) ;;
+      *) echo 'Invalid Docker engine archive reference.' >&2; exit 1 ;;
+    esac
+    [[ -f "$state_dir/$engine_filename" && ! -L "$state_dir/$engine_filename" ]] || {
+      echo 'Docker engine snapshot is missing.' >&2; exit 1
     }
     (cd "$state_dir" && sha256sum -c engine.sha256)
 
@@ -232,7 +261,7 @@ case "$mode" in
     # SIGPIPE under pipefail and silently leave stale runner data in place.
     listing="$(mktemp /tmp/devbox-docker-listing.XXXXXX)"
     trap 'rm -f "$listing"' EXIT
-    tar --zstd -tf "$state_dir/engine.tar.zst" > "$listing"
+    tar "${engine_read_options[@]}" -tf "$state_dir/$engine_filename" > "$listing"
 
     stop_engine
     cleanup_restore() {
@@ -252,7 +281,7 @@ case "$mode" in
       fi
     done
     rm -f "$listing"
-    run_root tar --zstd --acls --xattrs --numeric-owner -xpf "$state_dir/engine.tar.zst" -C "$machine_root"
+    run_root tar "${engine_read_options[@]}" --acls --xattrs --numeric-owner -xpf "$state_dir/$engine_filename" -C "$machine_root"
 
     start_engine "$docker_active" "$containerd_active"
     restart_previously_running "$state_dir/running-containers.txt"
