@@ -125,10 +125,14 @@ require_literal "$WORKFLOW" "DEVBOX_STATE_BRANCH: \${{ inputs.state_branch || 'c
 require_literal "$WORKFLOW" 'DEVBOX_STATE_BACKEND: release'
 require_literal "$WORKFLOW" "DEVBOX_STATE_COMMIT_RELEASE_POINTER: '1'"
 require_literal "$WORKFLOW" "DEVBOX_CHECKPOINT_ENABLED: '1'"
-require_literal "$WORKFLOW" "DEVBOX_CHECKPOINT_INTERVAL_SECONDS: '3600'"
+require_literal "$WORKFLOW" "DEVBOX_CHECKPOINT_INTERVAL_SECONDS: '300'"
+require_literal "$WORKFLOW" "DEVBOX_PREFINAL_CHECKPOINT_SECONDS: '60'"
 require_literal "$WORKFLOW" "DEVBOX_CHECKPOINT_TIMEOUT_SECONDS: '1200'"
 require_literal "$WORKFLOW" "DEVBOX_CHECKPOINT_SCRIPT: scripts/save-git-state.sh"
-require_literal "$WORKFLOW" "DEVBOX_SESSION_SECONDS: '19800'"
+require_literal "$WORKFLOW" "DEVBOX_SESSION_SECONDS: \${{ inputs.session_seconds || '19800' }}"
+require_literal "$WORKFLOW" 'DEVBOX_TEST_CYCLE:'
+require_literal "$WORKFLOW" 'DEVBOX_INCREMENTAL_BACKEND:'
+require_literal "$WORKFLOW" 'DEVBOX_DOCKER_HOT_SNAPSHOT:'
 require_literal "$WORKFLOW" 'DEVBOX_STATE_RELEASE_TAG: devbox-state-'
 require_literal "$WORKFLOW" 'persist-credentials: false'
 require_literal "$WORKFLOW" "DEVBOX_NAME: \${{ inputs.devbox_name || 'devbox-01' }}"
@@ -338,7 +342,7 @@ fi
 
 STATE_RESTORE=scripts/restore-git-state.sh
 require_literal "$STATE_RESTORE" 'bash "$SCRIPT_DIR/system-delta-state.sh" restore'
-for text in 'manifest.sha256' 'content.sha256' 'verify_digest "$payload_dir/manifest.sha256" "$encrypted"' 'verify_digest "$payload_dir/content.sha256" "$archive"' 'sha256sum "$file"' 'gpg --batch' 'tar --zstd -tf' 'tar --zstd -xpf' 'tar --zstd --compare' 'No persistent state branch or release found'; do
+for text in 'manifest.sha256' 'content.sha256' 'verify_digest "$payload_dir/manifest.sha256" "$encrypted"' 'verify_digest "$payload_dir/content.sha256" "$archive"' 'sha256sum "$file"' 'gpg --batch' 'archive_options=(--zstd)' 'tar "${archive_options[@]}" -tf' 'tar "${archive_options[@]}" -xpf' 'tar "${archive_options[@]}" --compare' 'No persistent state branch or release found'; do
   require_literal "$STATE_RESTORE" "$text"
 done
 
@@ -361,6 +365,10 @@ if grep -Fq 'DEVBOX_FINAL_SAVE=1' "$STATE_LOOP"; then
   fail 'session loop must not publish the final snapshot twice'
 fi
 require_literal "$WORKFLOW" 'DEVBOX_SESSION_STARTED_AT='
+ready_clock_line=$(grep -nF 'echo "DEVBOX_SESSION_STARTED_AT=$(date +%s)"' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
+if [[ -z "$ready_clock_line" ]] || ! (( server_line < ready_clock_line && ready_clock_line < loop_line )); then
+  fail 'session duration must start only after SSH server is available'
+fi
 require_literal "$WORKFLOW" 'Final persistent state save'
 RESTART=scripts/restart-actions-server.sh
 for text in 'deadline' 'actions/workflows/' 'dispatches' 'GITHUB_TOKEN' 'GITHUB_REPOSITORY' 'GITHUB_REF_NAME' '"devbox_name"' '"state_branch"'; do
@@ -381,7 +389,10 @@ for forbidden in node_modules dist .venv; do
   fi
 done
 require_literal "$STATE_SAVE" '--anchored --exclude-from="$EXCLUDES_FILE"'
-require_literal "$STATE_SAVE" 'docker-engine-state.sh" save'
+require_literal "$STATE_SAVE" 'docker_capture_mode=save'
+require_literal "$STATE_SAVE" 'docker-engine-state.sh" "$docker_capture_mode"'
+require_literal "$STATE_SAVE" 'DEVBOX_DOCKER_HOT_SNAPSHOT'
+require_literal "$STATE_SAVE" 'DEVBOX_INCREMENTAL_BACKEND'
 require_literal "$STATE_SAVE" 'DEVBOX_FULL_DOCKER_STATE'
 require_literal "$STATE_SAVE" 'active-services.txt'
 require_literal "$SYSTEM_DELTA" 'for rel_root in usr/local opt etc root srv var/local var/spool/cron var/lib'

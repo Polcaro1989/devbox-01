@@ -132,6 +132,23 @@ state_publish_release_from_dir() {
   state_release_helper publish "$1"
 }
 
+# V3 incremental GitHub Release transport, isolated by per-branch release tag.
+state_release_incremental_assets() {
+  state_release_helper incremental-assets
+}
+
+state_publish_incremental_from_dir() {
+  state_release_helper incremental-publish "$1"
+}
+
+state_fetch_incremental_to_dir() {
+  state_release_helper incremental-fetch "$1" "$2"
+}
+
+state_release_incremental_digest() {
+  state_release_helper incremental-digest . "$1"
+}
+
 state_write_passphrase_file() {
   local file="$1"
   umask 077

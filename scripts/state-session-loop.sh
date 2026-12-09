@@ -11,11 +11,12 @@ started_at="${DEVBOX_SESSION_STARTED_AT:-$(date +%s)}"
 CHECKPOINT_ENABLED="${DEVBOX_CHECKPOINT_ENABLED:-0}"
 CHECKPOINT_SECONDS="${DEVBOX_CHECKPOINT_INTERVAL_SECONDS:-3600}"
 CHECKPOINT_TIMEOUT="${DEVBOX_CHECKPOINT_TIMEOUT_SECONDS:-1200}"
+PREFINAL_SECONDS="${DEVBOX_PREFINAL_CHECKPOINT_SECONDS:-60}"
 CHECKPOINT_SCRIPT="${DEVBOX_CHECKPOINT_SCRIPT:-scripts/save-git-state.sh}"
 CHECKPOINT_RESULT_DIR="${DEVBOX_CHECKPOINT_RESULT_DIR:-$CONTROL_DIR}"
 rm -f "$END_REASON_FILE"
 
-for value in "$SESSION_SECONDS" "$POLL_SECONDS" "$started_at" "$CHECKPOINT_SECONDS" "$CHECKPOINT_TIMEOUT"; do
+for value in "$SESSION_SECONDS" "$POLL_SECONDS" "$started_at" "$CHECKPOINT_SECONDS" "$CHECKPOINT_TIMEOUT" "$PREFINAL_SECONDS"; do
   [[ "$value" =~ ^[1-9][0-9]{0,9}$ ]] || { echo 'Invalid timing configuration.' >&2; exit 1; }
 done
 [[ "$CHECKPOINT_ENABLED" == 0 || "$CHECKPOINT_ENABLED" == 1 ]] || { echo 'Invalid checkpoint toggle.' >&2; exit 1; }
@@ -31,6 +32,12 @@ fi
 
 deadline=$((started_at + SESSION_SECONDS))
 next_checkpoint=$((started_at + CHECKPOINT_SECONDS))
+prefinal_due=$((deadline - PREFINAL_SECONDS))
+prefinal_enabled=0
+prefinal_completed=0
+if [[ "$CHECKPOINT_ENABLED" == 1 ]] && (( SESSION_SECONDS > 2 * PREFINAL_SECONDS )); then
+  prefinal_enabled=1
+fi
 on_signal() {
   printf 'signal\n' > "$END_REASON_FILE"
   echo 'Session received a termination signal. Final save is best effort on cancellation.'
@@ -59,8 +66,15 @@ while true; do
     break
   fi
 
-  if [[ "$CHECKPOINT_ENABLED" == 1 ]] && ((next_checkpoint <= now && next_checkpoint < deadline)); then
-    echo "Hourly checkpoint at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  if [[ "$CHECKPOINT_ENABLED" == 1 ]] &&
+     (( (next_checkpoint <= now && next_checkpoint < deadline) ||
+        (prefinal_enabled == 1 && prefinal_completed == 0 && now >= prefinal_due && now < deadline) )); then
+    if (( prefinal_enabled == 1 && prefinal_completed == 0 && now >= prefinal_due )); then
+      prefinal_completed=1
+      echo "Pre-final checkpoint at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    else
+      echo "Periodic checkpoint at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    fi
     if DEVBOX_FINAL_SAVE=0 timeout --signal=TERM --kill-after=45s "${CHECKPOINT_TIMEOUT}s" bash "$CHECKPOINT_SCRIPT"; then
       printf '%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$CHECKPOINT_RESULT_DIR/devbox-checkpoint-success-$RUN_ID"
       echo 'PASS: periodic checkpoint published and verified.'
@@ -81,6 +95,10 @@ while true; do
   if [[ "$CHECKPOINT_ENABLED" == 1 ]] && ((next_checkpoint > now && next_checkpoint < deadline)); then
     to_checkpoint=$((next_checkpoint - now))
     if ((sleep_for > to_checkpoint)); then sleep_for="$to_checkpoint"; fi
+  fi
+  if ((prefinal_enabled == 1 && prefinal_completed == 0 && prefinal_due > now)); then
+    to_prefinal=$((prefinal_due - now))
+    if ((sleep_for > to_prefinal)); then sleep_for="$to_prefinal"; fi
   fi
   sleep "$sleep_for" &
   wait $!

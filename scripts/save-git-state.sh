@@ -89,13 +89,78 @@ docker_started=$SECONDS
 full_docker_state="${DEVBOX_FULL_DOCKER_STATE:-auto}"
 if [[ ( "$full_docker_state" == "1" || ( "$full_docker_state" == "auto" && "$PERSIST_ROOT" == "/home/runner" ) ) ]] && command -v docker >/dev/null 2>&1; then
   mkdir -p "$PERSIST_ROOT/.devbox-system-state/docker-engine"
-  bash "$SCRIPT_DIR/docker-engine-state.sh" save "$PERSIST_ROOT/.devbox-system-state/docker-engine"
+  docker_capture_mode=save
+  if [[ "${DEVBOX_DOCKER_HOT_SNAPSHOT:-0}" == 1 && "${DEVBOX_FINAL_SAVE:-0}" != 1 ]]; then
+    docker_capture_mode=hot-save
+  fi
+  bash "$SCRIPT_DIR/docker-engine-state.sh" "$docker_capture_mode" "$PERSIST_ROOT/.devbox-system-state/docker-engine"
 elif [[ -e "$PERSIST_ROOT/.config/devbox/docker-projects.tsv" || -e "$PERSIST_ROOT/.devbox-docker-state" ]]; then
   # Backward-compatible synthetic/legacy tests only. Real Actions runners use the full engine snapshot above.
   python3 "$SCRIPT_DIR/docker-project-state.py" save "$PERSIST_ROOT"
 fi
 echo "METRIC: snapshot docker seconds=$((SECONDS - docker_started))"
 
+# V3: content-addressed encrypted chunks independent of project types.
+incremental_mode=0
+if [[ "${DEVBOX_INCREMENTAL_BACKEND:-0}" == 1 ]]; then
+  [[ "$STATE_BACKEND" == release && "${DEVBOX_STATE_COMMIT_RELEASE_POINTER:-0}" == 1 ]] || {
+    echo 'Incremental backend requires Release transport and immutable Git pointer.' >&2; exit 2;
+  }
+  state_has_gh_api || { echo 'Incremental backend requires GitHub Release access.' >&2; exit 1; }
+  incremental_mode=1
+fi
+
+if (( incremental_mode )); then
+  archive="$work_dir/snapshot.tar"
+  echo 'Creating exact multi-project tar for content-addressed publication ...'
+  phase_started=$SECONDS
+  tar --sort=name -cpf "$archive" --anchored --exclude-from="$EXCLUDES_FILE" -C "$PERSIST_ROOT" .
+  content_hash="$(sha256sum "$archive" | awk '{print $1}')"
+  tar -tf "$archive" >/dev/null
+  echo "METRIC: incremental source archive seconds=$((SECONDS - phase_started))"
+
+  probe_repo="$work_dir/previous-pointer"
+  git -C "$work_dir" init -q previous-pointer
+  git -C "$probe_repo" remote add origin "$remote_url"
+  if state_probe_branch "$probe_repo"; then
+    pointer_hash="$(state_git_read_content_hash "$probe_repo")"
+    pointer_type="$(git -C "$probe_repo" show FETCH_HEAD:release-pointer.txt 2>/dev/null | sed -n '1p' || true)"
+    if [[ "$pointer_type" == 'format=devbox-chunk-pointer-v1' && "$pointer_hash" == "$content_hash" ]]; then
+      pointer_generation="$(git -C "$probe_repo" show FETCH_HEAD:release-pointer.txt | sed -n '3s/^generation=//p')"
+      if [[ "$pointer_generation" =~ ^[0-9a-f]{32}$ ]]; then
+        remote_hash="$(state_release_incremental_digest "$pointer_generation")"
+        if [[ "$remote_hash" == "$content_hash" ]]; then
+          echo 'PASS: incremental snapshot unchanged, immutable verified pointer retained.'
+          exit 0
+        fi
+      fi
+    fi
+  else
+    probe_status=$?
+    [[ "$probe_status" == 2 ]] || exit "$probe_status"
+  fi
+
+  staged="$work_dir/incremental"
+  mkdir -p "$staged"
+  state_release_incremental_assets > "$work_dir/known-assets.txt"
+  phase_started=$SECONDS
+  python3 "$SCRIPT_DIR/incremental_archive.py" stage "$archive" "$staged" "$work_dir/known-assets.txt"
+  echo "METRIC: incremental staging seconds=$((SECONDS - phase_started))"
+  phase_started=$SECONDS
+  committed_generation="$(state_publish_incremental_from_dir "$staged" | tail -n 1)"
+  [[ "$committed_generation" =~ ^[0-9a-f]{32}$ ]] || {
+    echo 'Incremental Release generation not committed; refusing Git pointer.' >&2; exit 1;
+  }
+  echo "METRIC: incremental upload seconds=$((SECONDS - phase_started))"
+  publish_dir="$work_dir/release-pointer"
+  mkdir -p "$publish_dir"
+  cat > "$publish_dir/release-pointer.txt" <<EOF
+format=devbox-chunk-pointer-v1
+release_tag=$STATE_RELEASE_TAG
+generation=$committed_generation
+content_sha256=$content_hash
+EOF
+else
 archive="$work_dir/snapshot.tar.zst"
 encrypted="$work_dir/snapshot.tar.zst.gpg"
 passfile="$work_dir/passphrase"
@@ -282,6 +347,14 @@ EOF
   publish_dir="$pointer_dir"
 fi
 
+fi # incremental_mode; both transports publish one tiny immutable Git pointer
+if (( incremental_mode )); then
+  publish_started=$SECONDS
+  state_bytes="$(stat -c '%s' "$archive")"
+else
+  state_bytes="$encrypted_size"
+fi
+
   publish_repo="$work_dir/publish-repo"
   mkdir -p "$publish_repo"
   git -C "$publish_repo" init -q
@@ -324,7 +397,7 @@ fi
   # than overwritten; the previous snapshot stays reachable.
   phase_started=$SECONDS
   git -C "$publish_repo" push -q origin "refs/heads/$STATE_BRANCH:refs/heads/$STATE_BRANCH"
-  echo "METRIC: git push seconds=$((SECONDS - phase_started)) bytes=$encrypted_size"
+  echo "METRIC: git push seconds=$((SECONDS - phase_started)) source_bytes=$state_bytes"
 
   echo "Persistent state saved successfully to Git branch ($STATE_BRANCH): verified generation in commit $new_commit."
   echo "METRIC: snapshot publish seconds=$((SECONDS - publish_started))"

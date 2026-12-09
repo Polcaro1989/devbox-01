@@ -13,13 +13,28 @@ on:
         required: true
         default: container_wordpress_2027
         type: string
+      session_seconds:
+        description: Active session length in seconds; use 5 for short smoke validation
+        required: false
+        default: 19800
+        type: number
+      test_cycle:
+        description: Internal single-restart smoke counter
+        required: false
+        default: 0
+        type: number
+      qa_fixture:
+        description: Seed and verify real Docker SQLite state in isolated five-second QA sessions
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
   actions: write
 
 concurrency:
-  group: actions-server-v2-${{ github.repository }}-${{ inputs.devbox_name || 'devbox-01' }}-${{ inputs.state_branch || 'container_wordpress_2027' }}
+  group: actions-server-v2-${{ github.repository }}-${{ inputs.devbox_name || 'devbox-01' }}
   cancel-in-progress: false
 
 jobs:
@@ -42,11 +57,17 @@ jobs:
       DEVBOX_STATE_BACKEND: release
       DEVBOX_STATE_COMMIT_RELEASE_POINTER: '1'
       DEVBOX_STATE_RELEASE_TAG: devbox-state-${{ inputs.devbox_name || 'devbox-01' }}-${{ inputs.state_branch || 'container_wordpress_2027' }}
+      DEVBOX_INCREMENTAL_BACKEND: '1'
+      DEVBOX_DOCKER_HOT_SNAPSHOT: '1'
+      DEVBOX_COW_SIZE_GB: '40'
       DEVBOX_CHECKPOINT_ENABLED: '1'
-      DEVBOX_CHECKPOINT_INTERVAL_SECONDS: '3600'
+      DEVBOX_CHECKPOINT_INTERVAL_SECONDS: '300'
+      DEVBOX_PREFINAL_CHECKPOINT_SECONDS: '60'
       DEVBOX_CHECKPOINT_TIMEOUT_SECONDS: '1200'
       DEVBOX_CHECKPOINT_SCRIPT: scripts/save-git-state.sh
-      DEVBOX_SESSION_SECONDS: '19800'
+      DEVBOX_SESSION_SECONDS: ${{ inputs.session_seconds || '19800' }}
+      DEVBOX_TEST_CYCLE: ${{ inputs.test_cycle || '0' }}
+      DEVBOX_QA_FIXTURE: ${{ inputs.qa_fixture && '1' || '0' }}
 
     steps:
       - name: Checkout
@@ -54,8 +75,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Record job start time
-        run: echo "DEVBOX_SESSION_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+      - name: Record bootstrap start time
+        run: echo "DEVBOX_BOOTSTRAP_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
 
       - name: Validate access and persistence secrets
         shell: bash
@@ -81,7 +102,7 @@ jobs:
       - name: Install minimal host dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends git zstd gnupg curl python3
+          sudo apt-get install -y --no-install-recommends git zstd gnupg curl python3 btrfs-progs rsync
           sudo rm -rf /var/lib/apt/lists/*
           git --version
           docker --version
@@ -89,8 +110,19 @@ jobs:
           apt-mark showmanual | sort -u > /tmp/devbox-apt-baseline.txt
           systemctl list-units --type=service --state=running --no-legend --no-pager | awk '{print $1}' | sort -u > /tmp/devbox-service-baseline.txt
 
+      - name: Prepare non-disruptive Docker snapshot filesystem
+        run: bash scripts/docker-cow-state.sh prepare
+
       - name: Restore persistent user state
         run: bash scripts/restore-git-state.sh
+
+      - name: Seed real QA database and running Docker container
+        if: ${{ inputs.qa_fixture == true && inputs.test_cycle == 0 && inputs.session_seconds < 60 }}
+        run: bash scripts/qa-real-restart-fixture.sh seed
+
+      - name: Verify restored QA database and running Docker container
+        if: ${{ inputs.qa_fixture == true && inputs.test_cycle == 1 && inputs.session_seconds < 60 }}
+        run: bash scripts/qa-real-restart-fixture.sh verify
 
       - name: Configure Git identity and GitHub authentication
         shell: bash
@@ -104,6 +136,7 @@ jobs:
 
       - name: Session information
         run: |
+          echo "DEVBOX_SESSION_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
           sudo install -m 0755 scripts/request-session-stop.sh /usr/local/bin/devbox-stop
           printf '%s\n' "$GITHUB_RUN_ID" > /tmp/devbox-current-run-id
           rm -f "/tmp/devbox-stop-requested-$GITHUB_RUN_ID" "/tmp/devbox-session-end-reason-$GITHUB_RUN_ID"
@@ -113,7 +146,7 @@ jobs:
           echo 'Username: runner'
           echo 'Password: use the existing DESKTOP_PASSWORD repository secret.'
           echo "Persistent identity root: $DEVBOX_IDENTITY_ROOT"
-          echo 'Persistent state: encrypted hourly checkpoints and verified full final save at 5h30.'
+          echo 'Persistent state: encrypted incremental checkpoints every five minutes and verified final save after 5h30 of active SSH availability.'
           echo 'Connect your computer to the same Tailscale network first.'
           echo 'To stop gracefully, run: devbox-stop'
           touch /tmp/devbox-boot.marker

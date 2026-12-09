@@ -57,6 +57,10 @@ jobs:
           bash tests/test-release-backend-integration.sh
           bash tests/test-system-delta-state.sh
           python3 tests/test-release-store.py
+          python3 tests/test-incremental-archive.py
+          python3 tests/test-incremental-release-store.py
+          bash tests/test-incremental-pointer-e2e.sh
+          bash tests/test-multi-project-branches.sh
           source_dir=$(mktemp -d)
           target_dir=$(mktemp -d)
           trap 'rm -rf "$source_dir" "$target_dir"' EXIT
@@ -64,12 +68,18 @@ jobs:
           cp "$source_dir"/{state.bundle,expected.sha256,source.boot} "$target_dir/"
           bash tests/test-cross-runner-recovery.sh restore "$target_dir"
 
-      - name: Verify graceful session shutdown
-        run: bash tests/test-session-shutdown.sh
+      - name: Verify graceful session shutdown and bounded restart
+        run: |
+          bash tests/test-session-shutdown.sh
+          bash tests/test-auto-restart.sh
+          bash tests/test-qa-fixture-guard.sh
 
       - name: Docker persistence regression
         run: |
           bash tests/test-docker-engine-state.sh
+          bash tests/test-docker-fail-closed.sh
+          bash tests/test-docker-cow-hot.sh
+          bash tests/test-docker-dedup.sh
           bash tests/test-docker-project-state.sh
           bash tests/test-docker-databases.sh
 
@@ -141,6 +151,40 @@ jobs:
           sudo /usr/sbin/sshd -T -f "$RUNNER_TEMP/actions-server/sshd_config" | grep -Fx 'authorizedkeysfile .ssh/authorized_keys'
           sudo /usr/sbin/sshd -T -f "$RUNNER_TEMP/actions-server/sshd_config" | grep -Fx 'permitrootlogin no'
           echo 'PASS: SSH public-key and root-login configuration verified'
+
+  docker-cow-live-smoke:
+    if: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install snapshot tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends btrfs-progs rsync zstd
+      - name: Prepare real Docker Btrfs backing store
+        env:
+          DEVBOX_COW_SIZE_GB: '16'
+        run: bash scripts/docker-cow-state.sh prepare
+      - name: Restore live workload from a read-only snapshot without stopping Docker
+        run: |
+          docker run -d --name zerotrace-fixture -v zerotrace_test_volume:/data alpine:3.23 sh -c 'while :; do sleep 1; done'
+          docker exec zerotrace-fixture sh -c 'echo first-live-write > /data/checkpoint.txt'
+          docker run -d --name zerotrace-python -v zerotrace_python_volume:/data python:3.13-alpine python -c 'import time; time.sleep(600)'
+          docker exec zerotrace-python sh -c 'echo python-project-v1 > /data/fixture.txt'
+          DEVBOX_INCREMENTAL_BACKEND=1 DEVBOX_FINAL_SAVE=0 bash scripts/docker-engine-state.sh hot-save /tmp/zerotrace-cow-snapshot
+          test "$(docker inspect --format '{{.State.Running}}' zerotrace-fixture)" = true
+          test "$(docker inspect --format '{{.State.Running}}' zerotrace-python)" = true
+          tar -tf /tmp/zerotrace-cow-snapshot/engine.tar | grep -F 'var/lib/docker/volumes/zerotrace_test_volume/_data/checkpoint.txt'
+          tar -tf /tmp/zerotrace-cow-snapshot/engine.tar | grep -F 'var/lib/docker/volumes/zerotrace_python_volume/_data/fixture.txt'
+          docker exec zerotrace-fixture sh -c 'echo second-live-write > /data/checkpoint.txt'
+          docker exec zerotrace-python sh -c 'echo python-project-v2 > /data/fixture.txt'
+          test "$(docker exec zerotrace-fixture cat /data/checkpoint.txt)" = second-live-write
+          test "$(docker exec zerotrace-python cat /data/fixture.txt)" = python-project-v2
+          echo 'PASS: two different running Docker workloads remain writable through raw incremental COW snapshot'
 
   backup-audit:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_full_validation != true && github.ref == 'refs/heads/main' }}

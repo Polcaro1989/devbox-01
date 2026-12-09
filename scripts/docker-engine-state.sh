@@ -84,8 +84,71 @@ relative_paths=(
   "etc/docker"
   "etc/containerd"
 )
+# Preserve unchanged Docker bytes across generations. Compressing an entire
+# multi-GB engine tar before chunking changes downstream compressed bytes even
+# after one tiny database edit, defeating content-addressed deduplication.
+engine_archive_name=engine.tar.zst
+tar_write_args=(-I "zstd -T0 -$docker_zstd_level")
+if [[ "${DEVBOX_INCREMENTAL_BACKEND:-0}" == 1 ]]; then
+  engine_archive_name=engine.tar
+  tar_write_args=(--sort=name)
+fi
+
 
 case "$mode" in
+  hot-save)
+    # COW snapshots keep arbitrary Docker/Compose workloads available while
+    # capturing an immutable crash-consistent filesystem view.
+    [[ "$final_save" == 0 ]] || {
+      echo 'Hot Docker checkpoints are only permitted before final shutdown.' >&2; exit 2;
+    }
+    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    cow_script="${DEVBOX_COW_SCRIPT:-$script_dir/docker-cow-state.sh}"
+    [[ -f "$cow_script" ]] || { echo 'Docker COW snapshot helper missing.' >&2; exit 1; }
+    mkdir -p "$state_dir"
+    docker_active=0
+    containerd_active=0
+    service_is_active docker.service && docker_active=1 || true
+    service_is_active containerd.service && containerd_active=1 || true
+    [[ "$docker_active" == 1 ]] || {
+      echo 'Docker daemon must be running during a hot checkpoint.' >&2; exit 1;
+    }
+    docker info >/dev/null
+    docker ps --format '{{.Names}}' > "$state_dir/running-containers.txt"
+    : > "$state_dir/forced-containers.txt"
+    printf 'docker_active=%s\ncontainerd_active=%s\n' "$docker_active" "$containerd_active" > "$state_dir/services.env"
+    view="$(bash "$cow_script" begin)"
+    [[ -d "$view" && "$view" == /tmp/* ]] || {
+      echo 'Invalid hot snapshot view returned by COW helper.' >&2; exit 1;
+    }
+    hot_cleanup() {
+      bash "$cow_script" end "$view" || echo '::warning::Could not fully clean hot COW snapshot view.' >&2
+    }
+    trap hot_cleanup EXIT
+    present=()
+    for rel in "${relative_paths[@]}"; do
+      [[ -e "$view/$rel" ]] && present+=("$rel")
+    done
+    [[ "${#present[@]}" -gt 0 ]] || {
+      echo 'Empty Docker COW snapshot is invalid.' >&2; exit 1;
+    }
+    tmp="$state_dir/$engine_archive_name.tmp"
+    archive="$state_dir/$engine_archive_name"
+    rm -f "$tmp"
+    started=$SECONDS
+    run_root tar "${tar_write_args[@]}" --acls --xattrs --numeric-owner -cpf "$tmp" -C "$view" "${present[@]}"
+    run_root chown "$(id -u):$(id -g)" "$tmp" 2>/dev/null || true
+    mv "$tmp" "$archive"
+    (cd "$state_dir" && sha256sum "$engine_archive_name" > engine.sha256)
+    if [[ "$engine_archive_name" == engine.tar ]]; then
+      rm -f "$state_dir/engine.tar.zst"
+    else
+      rm -f "$state_dir/engine.tar"
+    fi
+    docker info >/dev/null
+    echo "METRIC: live Docker COW compression seconds=$((SECONDS - started))"
+    echo 'PASS: Docker COW checkpoint published locally with running services uninterrupted.'
+    ;;
   save)
     mkdir -p "$state_dir"
     docker_active=0
@@ -97,6 +160,16 @@ case "$mode" in
     forced_file="$state_dir/forced-containers.txt"
     : > "$running_file"
     : > "$forced_file"
+    # A failed final checkpoint must restore service availability rather than
+    # leave the machine down without a committed recovery point.
+    snapshot_committed=0
+    cleanup_save() {
+      if [[ "$final_save" == 0 || "$snapshot_committed" != 1 ]]; then
+        start_engine "$docker_active" "$containerd_active" >/dev/null 2>&1 || true
+        restart_previously_running "$running_file" >/dev/null 2>&1 || true
+      fi
+    }
+    trap cleanup_save EXIT
     if [[ "$docker_active" == "1" ]] && command -v docker >/dev/null 2>&1; then
       docker ps --format '{{.Names}}' > "$running_file"
       mapfile -t running_ids < <(docker ps -q)
@@ -109,19 +182,13 @@ case "$mode" in
           fi
         done
         if [[ -s "$forced_file" ]]; then
-          echo '::warning::Some containers required forced termination before Docker checkpoint; crash recovery may run on restore:' >&2
-          sed 's/^/::warning::  - /' "$forced_file" >&2
+          echo '::error::Forced Docker termination is not an application-consistent checkpoint. Refusing publication.' >&2
+          sed 's/^/::error::  - /' "$forced_file" >&2
+          exit 1
         fi
       fi
     fi
 
-    cleanup_save() {
-      if [[ "$final_save" == 0 ]]; then
-        start_engine "$docker_active" "$containerd_active" >/dev/null 2>&1 || true
-        restart_previously_running "$running_file" >/dev/null 2>&1 || true
-      fi
-    }
-    trap cleanup_save EXIT
     stop_engine
 
     present=()
@@ -131,19 +198,24 @@ case "$mode" in
 
     printf 'docker_active=%s\ncontainerd_active=%s\n' "$docker_active" "$containerd_active" > "$state_dir/services.env"
 
-    tmp="$state_dir/engine.tar.zst.tmp"
-    archive="$state_dir/engine.tar.zst"
+    tmp="$state_dir/$engine_archive_name.tmp"
+    archive="$state_dir/$engine_archive_name"
     rm -f "$tmp"
     engine_archive_started=$SECONDS
     if (( ${#present[@]} > 0 )); then
-      run_root tar -I "zstd -T0 -$docker_zstd_level" --acls --xattrs --numeric-owner -cpf "$tmp" -C "$machine_root" "${present[@]}"
+      run_root tar "${tar_write_args[@]}" --acls --xattrs --numeric-owner -cpf "$tmp" -C "$machine_root" "${present[@]}"
     else
-      tar -I "zstd -T0 -$docker_zstd_level" -cpf "$tmp" --files-from /dev/null
+      tar "${tar_write_args[@]}" -cpf "$tmp" --files-from /dev/null
     fi
-    echo "METRIC: Docker archive compression level=$docker_zstd_level seconds=$((SECONDS - engine_archive_started))"
+    echo "METRIC: Docker archive format=$engine_archive_name seconds=$((SECONDS - engine_archive_started))"
     run_root chown "$(id -u):$(id -g)" "$tmp" 2>/dev/null || true
     mv "$tmp" "$archive"
-    (cd "$state_dir" && sha256sum engine.tar.zst > engine.sha256)
+    (cd "$state_dir" && sha256sum "$engine_archive_name" > engine.sha256)
+    if [[ "$engine_archive_name" == engine.tar ]]; then
+      rm -f "$state_dir/engine.tar.zst"
+    else
+      rm -f "$state_dir/engine.tar"
+    fi
 
     # The terminating runner never needs to serve traffic again. Restarting
     # Docker here can fail on a port binding and prevent the outer Git publish.
@@ -153,13 +225,23 @@ case "$mode" in
     else
       echo 'Final Docker checkpoint: engine remains stopped until runner teardown.'
     fi
+    snapshot_committed=1
     trap - EXIT
     echo 'PASS: Docker/containerd engine state saved'
     ;;
   restore)
-    [[ -f "$state_dir/engine.tar.zst" && -f "$state_dir/engine.sha256" ]] || {
-      echo 'Docker engine snapshot is missing.' >&2
+    [[ -f "$state_dir/engine.sha256" ]] || {
+      echo 'Docker engine snapshot manifest is missing.' >&2
       exit 1
+    }
+    read -r engine_digest engine_filename < "$state_dir/engine.sha256"
+    case "$engine_filename" in
+      engine.tar) engine_read_options=() ;;
+      engine.tar.zst) engine_read_options=(--zstd) ;;
+      *) echo 'Invalid Docker engine archive reference.' >&2; exit 1 ;;
+    esac
+    [[ -f "$state_dir/$engine_filename" && ! -L "$state_dir/$engine_filename" ]] || {
+      echo 'Docker engine snapshot is missing.' >&2; exit 1
     }
     (cd "$state_dir" && sha256sum -c engine.sha256)
 
@@ -179,7 +261,7 @@ case "$mode" in
     # SIGPIPE under pipefail and silently leave stale runner data in place.
     listing="$(mktemp /tmp/devbox-docker-listing.XXXXXX)"
     trap 'rm -f "$listing"' EXIT
-    tar --zstd -tf "$state_dir/engine.tar.zst" > "$listing"
+    tar "${engine_read_options[@]}" -tf "$state_dir/$engine_filename" > "$listing"
 
     stop_engine
     cleanup_restore() {
@@ -190,11 +272,16 @@ case "$mode" in
 
     for rel in "${relative_paths[@]}"; do
       if grep -Eq "^(\\./)?${rel}(/|$)" "$listing"; then
-        run_root rm -rf -- "$machine_root/$rel"
+        if mountpoint -q "$machine_root/$rel"; then
+          # Retain Btrfs bind mounts during restore; only clear their contents.
+          run_root find "$machine_root/$rel" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+        else
+          run_root rm -rf -- "$machine_root/$rel"
+        fi
       fi
     done
     rm -f "$listing"
-    run_root tar --zstd --acls --xattrs --numeric-owner -xpf "$state_dir/engine.tar.zst" -C "$machine_root"
+    run_root tar "${engine_read_options[@]}" --acls --xattrs --numeric-owner -xpf "$state_dir/$engine_filename" -C "$machine_root"
 
     start_engine "$docker_active" "$containerd_active"
     restart_previously_running "$state_dir/running-containers.txt"
