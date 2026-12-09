@@ -338,7 +338,7 @@ fi
 
 STATE_RESTORE=scripts/restore-git-state.sh
 require_literal "$STATE_RESTORE" 'bash "$SCRIPT_DIR/system-delta-state.sh" restore'
-for text in 'manifest.sha256' 'content.sha256' 'verify_digest "$payload_dir/manifest.sha256" "$encrypted"' 'verify_digest "$payload_dir/content.sha256" "$archive"' 'sha256sum "$file"' 'gpg --batch' 'tar --zstd -tf' 'tar --zstd -xpf' 'tar --zstd --compare' 'No persistent state branch or release found'; do
+for text in 'manifest.sha256' 'content.sha256' 'verify_digest "$payload_dir/manifest.sha256" "$encrypted"' 'verify_digest "$payload_dir/content.sha256" "$archive"' 'sha256sum "$file"' 'gpg --batch' 'archive_options=(--zstd)' 'tar "${archive_options[@]}" -tf' 'tar "${archive_options[@]}" -xpf' 'tar "${archive_options[@]}" --compare' 'No persistent state branch or release found'; do
   require_literal "$STATE_RESTORE" "$text"
 done
 
@@ -381,7 +381,10 @@ for forbidden in node_modules dist .venv; do
   fi
 done
 require_literal "$STATE_SAVE" '--anchored --exclude-from="$EXCLUDES_FILE"'
-require_literal "$STATE_SAVE" 'docker-engine-state.sh" save'
+require_literal "$STATE_SAVE" 'docker_capture_mode=save'
+require_literal "$STATE_SAVE" 'docker-engine-state.sh" "$docker_capture_mode"'
+require_literal "$STATE_SAVE" 'DEVBOX_DOCKER_HOT_SNAPSHOT'
+require_literal "$STATE_SAVE" 'DEVBOX_INCREMENTAL_BACKEND'
 require_literal "$STATE_SAVE" 'DEVBOX_FULL_DOCKER_STATE'
 require_literal "$STATE_SAVE" 'active-services.txt'
 require_literal "$SYSTEM_DELTA" 'for rel_root in usr/local opt etc root srv var/local var/spool/cron var/lib'
