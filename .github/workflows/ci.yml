@@ -76,6 +76,7 @@ jobs:
           bash tests/test-docker-engine-state.sh
           bash tests/test-docker-fail-closed.sh
           bash tests/test-docker-cow-hot.sh
+          bash tests/test-docker-dedup.sh
           bash tests/test-docker-project-state.sh
           bash tests/test-docker-databases.sh
 
