@@ -31,9 +31,9 @@ jobs:
       DEVBOX_CHECKPOINT_ENABLED: '0'
       DEVBOX_SESSION_SECONDS: '5'
       DEVBOX_STOP_POLL_SECONDS: '1'
-      DEVBOX_SESSION_CONTROL_DIR: ${{ runner.temp }}/qa-session-five
-      PERSIST_ROOT: ${{ runner.temp }}/qa-user-five
-      PERSIST_LOCK_FILE: ${{ runner.temp }}/qa-five.lock
+      DEVBOX_SESSION_CONTROL_DIR: /tmp/qa-session-five
+      PERSIST_ROOT: /tmp/qa-user-five
+      PERSIST_LOCK_FILE: /tmp/qa-five.lock
     steps:
       - name: Checkout unchanged production save/restore/dispatch scripts from QA branch
         uses: actions/checkout@v5
