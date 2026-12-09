@@ -234,6 +234,7 @@ def incremental_fetch(store, destination, generation):
         manifest["content_sha256"] + "  snapshot.tar\n")
     return manifest["content_sha256"]
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from rotating_release import rotating_publish, rotating_fetch, rotating_index, rotating_digest
 
 def main():
