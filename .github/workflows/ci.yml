@@ -170,12 +170,18 @@ jobs:
         run: |
           docker run -d --name zerotrace-fixture -v zerotrace_test_volume:/data alpine:3.23 sh -c 'while :; do sleep 1; done'
           docker exec zerotrace-fixture sh -c 'echo first-live-write > /data/checkpoint.txt'
-          DEVBOX_FINAL_SAVE=0 bash scripts/docker-engine-state.sh hot-save /tmp/zerotrace-cow-snapshot
+          docker run -d --name zerotrace-python -v zerotrace_python_volume:/data python:3.13-alpine python -c 'import time; time.sleep(600)'
+          docker exec zerotrace-python sh -c 'echo python-project-v1 > /data/fixture.txt'
+          DEVBOX_INCREMENTAL_BACKEND=1 DEVBOX_FINAL_SAVE=0 bash scripts/docker-engine-state.sh hot-save /tmp/zerotrace-cow-snapshot
           test "$(docker inspect --format '{{.State.Running}}' zerotrace-fixture)" = true
-          tar --zstd -tf /tmp/zerotrace-cow-snapshot/engine.tar.zst | grep -F 'var/lib/docker/volumes/zerotrace_test_volume/_data/checkpoint.txt'
+          test "$(docker inspect --format '{{.State.Running}}' zerotrace-python)" = true
+          tar -tf /tmp/zerotrace-cow-snapshot/engine.tar | grep -F 'var/lib/docker/volumes/zerotrace_test_volume/_data/checkpoint.txt'
+          tar -tf /tmp/zerotrace-cow-snapshot/engine.tar | grep -F 'var/lib/docker/volumes/zerotrace_python_volume/_data/fixture.txt'
           docker exec zerotrace-fixture sh -c 'echo second-live-write > /data/checkpoint.txt'
+          docker exec zerotrace-python sh -c 'echo python-project-v2 > /data/fixture.txt'
           test "$(docker exec zerotrace-fixture cat /data/checkpoint.txt)" = second-live-write
-          echo 'PASS: running Docker container and named volume remained available during real snapshot'
+          test "$(docker exec zerotrace-python cat /data/fixture.txt)" = python-project-v2
+          echo 'PASS: two different running Docker workloads remain writable through raw incremental COW snapshot'
 
   backup-audit:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_full_validation != true && github.ref == 'refs/heads/main' }}
