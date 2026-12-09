@@ -28,7 +28,7 @@ jobs:
       DEVBOX_STATE_RELEASE_TAG: qa-lifecycle-5sec-20261209
       DEVBOX_STATE_COMMIT_RELEASE_POINTER: '1'
       DEVBOX_FULL_DOCKER_STATE: '0'
-      PERSIST_ROOT: ${{ runner.temp }}/qa-recovered
+      PERSIST_ROOT: /tmp/qa-recovered-five
     steps:
       - name: Checkout QA-only scripts
         uses: actions/checkout@v5
