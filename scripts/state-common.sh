@@ -93,23 +93,39 @@ state_probe_branch() {
 # Fetch the commit/tree and lazily retrieve only the digest blob. Servers that
 # do not support filtering retain Git's ordinary fetch compatibility.
 state_git_read_content_hash() {
-  local repo_dir="$1"
+  local repo_dir="$1" hash
   git -C "$repo_dir" fetch -q --no-tags --depth=1 --filter=blob:none origin "refs/heads/$STATE_BRANCH" || return
-  git -C "$repo_dir" show FETCH_HEAD:content.sha256 2>/dev/null | awk 'NR==1 {print $1}' || true
+  # PR #11: the branch may contain encrypted chunks (legacy) OR a tiny
+  # immutable Release pointer; never fetch the previous snapshot payload.
+  hash="$(git -C "$repo_dir" show FETCH_HEAD:content.sha256 2>/dev/null | awk 'NR==1 {print $1}' || true)"
+  if [[ -z "$hash" ]]; then
+    hash="$(git -C "$repo_dir" show FETCH_HEAD:release-pointer.txt 2>/dev/null |
+      awk -F= '$1=="content_sha256" && $2 ~ /^[0-9a-f]+$/ && length($2)==64 {print $2}' || true)"
+  fi
+  if [[ -n "$hash" && ! "$hash" =~ ^[0-9a-f]{64}$ ]]; then
+    echo 'Invalid remote content digest.' >&2
+    return 1
+  fi
+  printf '%s\n' "$hash"
 }
 
 state_release_helper() {
   local here
   here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  python3 "$here/release_store.py" "$1" "$STATE_RELEASE_TAG" "${2:-.}"
+  python3 "$here/release_store.py" "$1" "$STATE_RELEASE_TAG" "${2:-.}" "${3:-}"
 }
 
 state_fetch_release_to_dir() {
-  state_release_helper fetch "$1"
+  state_release_helper fetch "$1" "${2:-}"
 }
 
 state_release_exists() {
   state_release_helper exists
+}
+
+state_release_content_hash() {
+  # Download only the ~84-byte SHA-256 manifest, not multi-GB Release parts.
+  state_release_helper digest
 }
 
 state_publish_release_from_dir() {
