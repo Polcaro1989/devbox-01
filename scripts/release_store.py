@@ -22,12 +22,15 @@ def validate(names):
     if not REQUIRED <= names or not any(PART.fullmatch(n) for n in names):
         raise ValueError("Incomplete snapshot")
 
-def select(release, assets):
+def select(release, assets, generation=None):
     body = (release.get("body") or "").strip()
     pointer = POINTER.fullmatch(body)
     if body.startswith("devbox-state-generation:") and not pointer:
         raise ValueError("Invalid generation pointer")
-    prefix = "g" + pointer.group(1) + "-" if pointer else ""
+    if generation is not None and not re.fullmatch(r"[0-9a-f]{32}", generation):
+        raise ValueError("Invalid explicit generation")
+    requested = generation or (pointer.group(1) if pointer else None)
+    prefix = "g" + requested + "-" if requested else ""
     result = {}
     for asset in assets:
         name = asset["name"]
@@ -36,7 +39,7 @@ def select(release, assets):
             if key in result or asset.get("state") != "uploaded":
                 raise ValueError("Duplicate or incomplete asset")
             result[key] = asset
-    if not result and not pointer:
+    if not result and not pointer and generation is None:
         return {}
     validate(result)
     return result
@@ -151,14 +154,18 @@ def publish(store, directory):
     if set(staged) != {p.name for p in files}:
         raise ValueError("Staged generation incomplete")
     store.commit(release, generation)
+    return generation
 
 def main():
     command, tag, directory = sys.argv[1:4]
+    requested_generation = sys.argv[4] if len(sys.argv) > 4 else ""
     store = Store(os.environ["DEVBOX_STATE_REPO"], os.environ["DEVBOX_STATE_TOKEN"], tag)
     if command == "publish":
-        publish(store, Path(directory))
+        print(publish(store, Path(directory)))
     else:
-        assets = current(store)
+        release = store.lookup()
+        assets = (select(release, store.assets(release), requested_generation or None)
+                  if release else {})
         if not assets:
             return 2
         if command == "fetch":
