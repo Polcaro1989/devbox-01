@@ -1,0 +1,138 @@
+name: qa-wordpress-real-5sec-end-to-end
+on:
+  push:
+    branches: [qa/wp-real-5sec-20261209]
+    paths: [.github/workflows/qa-wordpress-real-5sec.yml]
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: qa-wordpress-real-5sec-single-run
+  cancel-in-progress: true
+jobs:
+  real-wordpress-five-second-save-and-restart:
+    if: github.repository == 'Polcaro1989/devbox-01' && github.ref == 'refs/heads/qa/wp-real-5sec-20261209'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      DEVBOX_NAME: qa-wp-real-5sec
+      DEVBOX_STATE_REPO: ${{ github.repository }}-storage
+      DEVBOX_STATE_TOKEN: ${{ secrets.DEVBOX_STATE_TOKEN }}
+      DEVBOX_STATE_PASSWORD: ${{ secrets.DEVBOX_STATE_PASSWORD }}
+      DEVBOX_STATE_BRANCH: container_wordpress_2027
+      DEVBOX_STATE_RELEASE_TAG: devbox-state-devbox-01-container_wordpress_2027
+      DEVBOX_STATE_BACKEND: release
+      DEVBOX_STATE_COMMIT_RELEASE_POINTER: '1'
+      DEVBOX_FULL_DOCKER_STATE: '1'
+      DEVBOX_DOCKER_SERVICE_CONTROL: '1'
+      DEVBOX_STATE_ZSTD_LEVEL: '1'
+      DEVBOX_DOCKER_ZSTD_LEVEL: '1'
+      DEVBOX_SESSION_SECONDS: '5'
+      DEVBOX_STOP_POLL_SECONDS: '1'
+      DEVBOX_CHECKPOINT_ENABLED: '0'
+      DEVBOX_SESSION_CONTROL_DIR: /tmp/qa-wordpress-five-sec-control
+      PERSIST_ROOT: /tmp/qa-wordpress-five-sec-home
+      PERSIST_LOCK_FILE: /tmp/qa-wordpress-five-sec.lock
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install backup and cryptographic dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends zstd gnupg
+      - name: Start REAL WordPress + MySQL in disposable runner
+        run: |
+          set -Eeuo pipefail
+          test "$DEVBOX_STATE_BRANCH" = container_wordpress_2027
+          test -n "$DEVBOX_STATE_TOKEN"
+          test -n "$DEVBOX_STATE_PASSWORD"
+          mkdir -p "$PERSIST_ROOT/qa" "$DEVBOX_SESSION_CONTROL_DIR"
+          # Only disposable QA runner; never prune running user Devbox.
+          docker system prune -a --volumes --force
+          docker builder prune -a --force
+          docker pull mysql:8.4
+          docker pull wordpress:php8.3-apache
+          docker network create qa-wp-real-net
+          docker volume create qa_wp_real_mysql
+          docker volume create qa_wp_real_site
+          docker run -d --name qa-wp-real-db --network qa-wp-real-net \
+            -e MYSQL_ROOT_PASSWORD=qa-wordpress-only-pass \
+            -e MYSQL_DATABASE=wordpress -e MYSQL_USER=wordpress \
+            -e MYSQL_PASSWORD=qa-wordpress-only-pass \
+            --mount type=volume,source=qa_wp_real_mysql,target=/var/lib/mysql mysql:8.4
+          docker run -d --name qa-wp-real-site --network qa-wp-real-net \
+            -p 127.0.0.1:18080:80 \
+            -e WORDPRESS_DB_HOST=qa-wp-real-db:3306 \
+            -e WORDPRESS_DB_USER=wordpress -e WORDPRESS_DB_PASSWORD=qa-wordpress-only-pass \
+            -e WORDPRESS_DB_NAME=wordpress \
+            --mount type=volume,source=qa_wp_real_site,target=/var/www/html \
+            wordpress:php8.3-apache
+          ready=0
+          for n in $(seq 1 90); do
+            if docker exec qa-wp-real-db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N -s -e "SELECT 1"' >/dev/null 2>&1; then
+              ready=1; break
+            fi
+            sleep 2
+          done
+          test "$ready" = 1
+          for n in $(seq 1 90); do
+            if curl -sS -o "$RUNNER_TEMP/qa-wp-first.html" --max-time 3 http://127.0.0.1:18080/; then
+              if test -s "$RUNNER_TEMP/qa-wp-first.html"; then break; fi
+            fi
+            sleep 2
+          done
+          test -s "$RUNNER_TEMP/qa-wp-first.html"
+          docker exec qa-wp-real-db sh -c \
+            'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -e "CREATE TABLE wordpress.qa_persistence (id INT PRIMARY KEY, marker VARCHAR(64)); INSERT INTO wordpress.qa_persistence VALUES (1, '\''first-online-checkpoint'\'');"'
+          docker exec qa-wp-real-site sh -c \
+            'printf first-online-checkpoint > /var/www/html/wp-content/qa-recovery-marker.txt'
+          echo 'first-online-checkpoint' > "$PERSIST_ROOT/qa/checkpoint-5s.txt"
+          echo "$GITHUB_RUN_ID" > "$PERSIST_ROOT/qa/qa-source-run-id.txt"
+          echo 'PASS: real WordPress and MySQL are serving requests'
+      - name: Online checkpoint while BOTH services remain running
+        run: |
+          set -Eeuo pipefail
+          # WordPress legacy full snapshot must remain untouched until final save.
+          bash scripts/save-online-checkpoint.sh
+          docker inspect -f '{{.State.Running}}' qa-wp-real-site | grep -Fx true
+          docker inspect -f '{{.State.Running}}' qa-wp-real-db | grep -Fx true
+          curl --fail --silent --show-error --max-time 15 \
+            http://127.0.0.1:18080/ >/dev/null
+          test "$(cat "$PERSIST_ROOT/.devbox-online-control/sequence")" = 1
+          echo 'PASS: encrypted online checkpoint committed to the WordPress storage branch without Docker interruption'
+      - name: Actual five-second session deadline
+        run: |
+          set -Eeuo pipefail
+          export DEVBOX_SESSION_STARTED_AT="$(date +%s)"
+          bash scripts/state-session-loop.sh
+          test "$(cat "$DEVBOX_SESSION_CONTROL_DIR/devbox-session-end-reason-$GITHUB_RUN_ID")" = deadline
+          test "$(docker inspect -f '{{.State.Running}}' qa-wp-real-site)" = true
+          test "$(docker inspect -f '{{.State.Running}}' qa-wp-real-db)" = true
+          echo 'PASS: session ended due to configured 5-second deadline while WordPress was serving'
+      - name: Final changes, graceful Docker stop, encrypted save and audit
+        run: |
+          set -Eeuo pipefail
+          docker exec qa-wp-real-db sh -c \
+            'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -e "UPDATE wordpress.qa_persistence SET marker='\''after-five-second-deadline'\'' WHERE id=1;"'
+          docker exec qa-wp-real-site sh -c \
+            'printf after-five-second-deadline > /var/www/html/wp-content/qa-recovery-marker.txt'
+          echo 'after-five-second-deadline' > "$PERSIST_ROOT/qa/checkpoint-5s.txt"
+          (cd "$PERSIST_ROOT/qa" && sha256sum checkpoint-5s.txt qa-source-run-id.txt > wordpress-marker.sha256)
+          DEVBOX_FINAL_SAVE=1 bash scripts/save-git-state.sh |
+            tee "$RUNNER_TEMP/wp-final-metrics.log"
+          grep -Fq 'Persistent state saved successfully to Git branch (container_wordpress_2027)' "$RUNNER_TEMP/wp-final-metrics.log"
+          test ! -s "$PERSIST_ROOT/.devbox-system-state/docker-engine/forced-containers.txt" || {
+            echo 'FAIL: WordPress or MySQL required SIGKILL during graceful stop' >&2
+            exit 1
+          }
+          bash scripts/restore-git-state.sh --audit
+          echo 'PASS: real WordPress/MySQL full snapshot encrypted, published to authorized branch and independently audited'
+      - name: AUTOMATIC dispatch to a new runner; receiver cannot recursively restart
+        if: success()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          bash scripts/restart-actions-server.sh
+          echo 'PASS: automatic restart dispatched against restricted QA branch and WordPress state only'
