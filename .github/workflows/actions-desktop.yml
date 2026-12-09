@@ -13,6 +13,16 @@ on:
         required: true
         default: container_wordpress_2027
         type: string
+      session_seconds:
+        description: Active session length in seconds; use 5 for short smoke validation
+        required: false
+        default: 19800
+        type: number
+      test_cycle:
+        description: Internal single-restart smoke counter
+        required: false
+        default: 0
+        type: number
 
 permissions:
   contents: read
@@ -49,7 +59,8 @@ jobs:
       DEVBOX_CHECKPOINT_INTERVAL_SECONDS: '3600'
       DEVBOX_CHECKPOINT_TIMEOUT_SECONDS: '1200'
       DEVBOX_CHECKPOINT_SCRIPT: scripts/save-git-state.sh
-      DEVBOX_SESSION_SECONDS: '19800'
+      DEVBOX_SESSION_SECONDS: ${{ inputs.session_seconds || '19800' }}
+      DEVBOX_TEST_CYCLE: ${{ inputs.test_cycle || '0' }}
 
     steps:
       - name: Checkout
