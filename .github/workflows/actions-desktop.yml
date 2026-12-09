@@ -29,7 +29,7 @@ permissions:
   actions: write
 
 concurrency:
-  group: actions-server-v2-${{ github.repository }}-${{ inputs.devbox_name || 'devbox-01' }}-${{ inputs.state_branch || 'container_wordpress_2027' }}
+  group: actions-server-v2-${{ github.repository }}-${{ inputs.devbox_name || 'devbox-01' }}
   cancel-in-progress: false
 
 jobs:
