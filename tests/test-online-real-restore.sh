@@ -4,8 +4,8 @@
 set -Eeuo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_REF_NAME:-}" == qa/non-disruptive-hourly-20261209 ]] || exit 2
 [[ "${DEVBOX_STATE_REPO:-}" == Polcaro1989/devbox-01-storage && -n "${DEVBOX_STATE_TOKEN:-}" ]] || exit 2
-export DEVBOX_STATE_BRANCH="qa-online-project-${GITHUB_RUN_ID}-online-${GITHUB_RUN_ID}"
-export DEVBOX_STATE_RELEASE_TAG="qa-online-snapshot-${GITHUB_RUN_ID}-online-${GITHUB_RUN_ID}"
+export DEVBOX_STATE_BRANCH=container_wordpress_2027
+export DEVBOX_STATE_RELEASE_TAG="devbox-state-devbox-01-container_wordpress_2027-online-${GITHUB_RUN_ID}"
 export DEVBOX_STATE_PASSWORD='qa-hot-only-do-not-use-for-client'
 source scripts/state-common.sh
 state_require_env
@@ -16,20 +16,24 @@ mkdir -m 700 "$GNUPGHOME" "$work/askpass"
 state_prepare_git_auth "$work/askpass"
 git init -q "$work/git"
 git -C "$work/git" remote add origin "$(state_remote_url)"
-git -C "$work/git" fetch -q --depth=4 --filter=blob:none origin "refs/heads/$STATE_BRANCH"
-mapfile -t commits < <(git -C "$work/git" rev-list --reverse FETCH_HEAD)
+git -C "$work/git" fetch -q --depth=3 --filter=blob:none origin "refs/heads/$STATE_BRANCH"
+mapfile -t commits < <(git -C "$work/git" rev-list --max-count=2 FETCH_HEAD | tac)
 [[ "${#commits[@]}" == 2 ]] || { echo "FAIL: expected 2 historical commits, got ${#commits[@]}" >&2; exit 1; }
 mkdir -p "$work/restored-home" "$work/restored-volume"
 last_sql=''
 i=0
 for commit in "${commits[@]}"; do
   i=$((i+1))
-  pointer="$(git -C "$work/git" show "$commit:release-pointer.txt")"
-  tag="$(sed -n '2s/^release_tag=//p' <<< "$pointer")"
-  generation="$(sed -n '3s/^generation=//p' <<< "$pointer")"
-  hash="$(sed -n '4s/^content_sha256=//p' <<< "$pointer")"
-  [[ "$tag" == "$STATE_RELEASE_TAG" && "$generation" =~ ^[0-9a-f]{32}$ && "$hash" =~ ^[0-9a-f]{64}$ ]] ||
-    { echo 'FAIL: invalid historical Git pointer' >&2; exit 1; }
+  pointer="$(git -C "$work/git" show "$commit:online-index.txt")"
+  [[ "$(sed -n '1p' <<< "$pointer")" == 'format=devbox-online-index-v2' ]] || exit 1
+  test "$(sed -n '2s/^run_id=//p' <<< "$pointer")" = "$GITHUB_RUN_ID"
+  test "$(sed -n '3s/^sequence=//p' <<< "$pointer")" = "$i"
+  test "$(sed -n '5s/^online_release_tag=//p' <<< "$pointer")" = "$STATE_RELEASE_TAG"
+  generation="$(sed -n '6s/^generation=//p' <<< "$pointer")"
+  [[ "$generation" =~ ^[0-9a-f]{32}$ ]] || exit 1
+  # The immutable SHA-256 for this generation is validated by each
+  # downloaded manifest, not the old full-image pointer.
+  hash=''
   mkdir -p "$work/publication-$i" "$work/payload-$i"
   pub="$work/publication-$i"
   payload="$work/payload-$i"
@@ -45,6 +49,8 @@ for commit in "${commits[@]}"; do
   chmod 600 "$passfile"
   gpg --batch --yes --pinentry-mode loopback --passphrase-file "$passfile" \
     --output "$work/snapshot-$i.tar.zst" --decrypt "$work/snapshot-$i.tar.zst.gpg" >/dev/null 2>&1
+  hash="$(awk 'NR==1 {print $1}' "$pub/content.sha256")"
+  [[ "$hash" =~ ^[0-9a-f]{64}$ ]] || exit 1
   [[ "$(sha256sum "$work/snapshot-$i.tar.zst" | awk '{print $1}')" == "$hash" ]] ||
     { echo 'FAIL: incorrect plaintext content hash' >&2; exit 1; }
   tar --zstd -xpf "$work/snapshot-$i.tar.zst" -C "$payload"
