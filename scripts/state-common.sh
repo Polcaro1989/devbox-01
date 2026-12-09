@@ -101,11 +101,11 @@ state_git_read_content_hash() {
 state_release_helper() {
   local here
   here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  python3 "$here/release_store.py" "$1" "$STATE_RELEASE_TAG" "${2:-.}"
+  python3 "$here/release_store.py" "$1" "$STATE_RELEASE_TAG" "${2:-.}" "${3:-}"
 }
 
 state_fetch_release_to_dir() {
-  state_release_helper fetch "$1"
+  state_release_helper fetch "$1" "${2:-}"
 }
 
 state_release_exists() {
