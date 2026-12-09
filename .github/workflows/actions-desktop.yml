@@ -45,7 +45,7 @@ jobs:
       DEVBOX_CHECKPOINT_ENABLED: '1'
       DEVBOX_CHECKPOINT_INTERVAL_SECONDS: '3600'
       DEVBOX_CHECKPOINT_TIMEOUT_SECONDS: '1200'
-      DEVBOX_CHECKPOINT_SCRIPT: scripts/save-git-state.sh
+      DEVBOX_CHECKPOINT_SCRIPT: scripts/save-online-checkpoint.sh
       DEVBOX_SESSION_SECONDS: '19800'
 
     steps:
@@ -113,7 +113,7 @@ jobs:
           echo 'Username: runner'
           echo 'Password: use the existing DESKTOP_PASSWORD repository secret.'
           echo "Persistent identity root: $DEVBOX_IDENTITY_ROOT"
-          echo 'Persistent state: encrypted hourly checkpoints and verified full final save at 5h30.'
+          echo 'Persistent state: encrypted online incremental checkpoints without service stop; verified full final save at 5h30.'
           echo 'Connect your computer to the same Tailscale network first.'
           echo 'To stop gracefully, run: devbox-stop'
           touch /tmp/devbox-boot.marker
