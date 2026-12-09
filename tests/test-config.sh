@@ -122,7 +122,14 @@ require_literal "$WORKFLOW" 'DEVBOX_GIT_TOKEN: ${{ secrets.DEVBOX_GIT_TOKEN }}'
 require_literal "$WORKFLOW" 'bash scripts/configure-github-git.sh'
 require_literal "$WORKFLOW" 'DEVBOX_STATE_PASSWORD: ${{ secrets.DEVBOX_STATE_PASSWORD }}'
 require_literal "$WORKFLOW" "DEVBOX_STATE_BRANCH: \${{ inputs.state_branch || 'container_wordpress_2027' }}"
-require_literal "$WORKFLOW" 'DEVBOX_STATE_BACKEND: git'
+require_literal "$WORKFLOW" 'DEVBOX_STATE_BACKEND: release'
+require_literal "$WORKFLOW" "DEVBOX_STATE_COMMIT_RELEASE_POINTER: '1'"
+require_literal "$WORKFLOW" "DEVBOX_CHECKPOINT_ENABLED: '1'"
+require_literal "$WORKFLOW" "DEVBOX_CHECKPOINT_INTERVAL_SECONDS: '3600'"
+require_literal "$WORKFLOW" "DEVBOX_CHECKPOINT_TIMEOUT_SECONDS: '1200'"
+require_literal "$WORKFLOW" "DEVBOX_CHECKPOINT_SCRIPT: scripts/save-git-state.sh"
+require_literal "$WORKFLOW" "DEVBOX_SESSION_SECONDS: '19800'"
+require_literal "$WORKFLOW" 'DEVBOX_STATE_RELEASE_TAG: devbox-state-'
 require_literal "$WORKFLOW" 'persist-credentials: false'
 require_literal "$WORKFLOW" "DEVBOX_NAME: \${{ inputs.devbox_name || 'devbox-01' }}"
 require_literal "$WORKFLOW" 'DEVBOX_IDENTITY_ROOT: /home/runner/.devbox-identities/'
@@ -317,13 +324,16 @@ for text in 'system-delta-v2.tar.zst' 'DEVBOX_SYSTEM_BASELINE_MARKER' '-cnewer' 
 done
 
 STATE_SAVE=scripts/save-git-state.sh
-for text in 'flock -w 300' 'bash "$SCRIPT_DIR/system-delta-state.sh" save' 'tar --zstd' 'gpg --batch' 'sha256sum' 'split -b' 'checkout -q --orphan' 'push -q --force' 'manifest.sha256' 'content.sha256' '2100000000' 'apt-packages.txt'; do
+for text in 'flock -w 300' 'bash "$SCRIPT_DIR/system-delta-state.sh" save' 'tar --zstd' 'gpg --batch' 'sha256sum' 'split -b' 'checkout -q --orphan' 'push -q origin' 'manifest.sha256' 'content.sha256' '2100000000' 'apt-packages.txt'; do
   require_literal "$STATE_SAVE" "$text"
 done
 verify_line=$(grep -nF -- '--decrypt "$encrypted"' "$STATE_SAVE" | head -n1 | cut -d: -f1 || true)
-push_line=$(grep -nF 'push -q --force' "$STATE_SAVE" | head -n1 | cut -d: -f1 || true)
+push_line=$(grep -nF 'push -q origin' "$STATE_SAVE" | head -n1 | cut -d: -f1 || true)
+if grep -Fq -- '--force' "$STATE_SAVE"; then
+  fail 'validated snapshots must never force-push over historical state commits'
+fi
 if [[ -z "$verify_line" || -z "$push_line" ]] || ! (( verify_line < push_line )); then
-  fail 'new state must be decrypted/verified before force-pushing over the previous state'
+  fail 'new state must be decrypted/verified before the fast-forward push'
 fi
 
 STATE_RESTORE=scripts/restore-git-state.sh
@@ -333,15 +343,22 @@ for text in 'manifest.sha256' 'content.sha256' 'verify_digest "$payload_dir/mani
 done
 
 STATE_LOOP=scripts/state-session-loop.sh
-for text in 'DEVBOX_SESSION_SECONDS:-18000' 'DEVBOX_SESSION_CONTROL_DIR:-/tmp' 'devbox-stop-requested-$RUN_ID' 'devbox-session-end-reason-$RUN_ID' 'request_run_id' 'trap on_signal INT TERM'; do
+for text in 'DEVBOX_SESSION_SECONDS:-19800' 'DEVBOX_SESSION_CONTROL_DIR:-/tmp' 'devbox-stop-requested-$RUN_ID' 'devbox-session-end-reason-$RUN_ID' 'request_run_id' 'trap on_signal INT TERM'; do
   require_literal "$STATE_LOOP" "$text"
 done
 STOP_REQUEST=scripts/request-session-stop.sh
 for text in 'devbox-current-run-id' 'devbox-stop-requested-$run_id' 'mv -f "$tmp_file" "$stop_file"' 'Graceful stop requested for run $run_id'; do
   require_literal "$STOP_REQUEST" "$text"
 done
-if grep -Eq 'save-git-state\.sh|save_checkpoint' "$STATE_LOOP"; then
-  fail 'session loop must not publish periodic or duplicate backups'
+# Scheduler must invoke a bounded periodic save but never attempt a
+# second final save. Final persistence remains the workflow's responsibility.
+require_literal "$STATE_LOOP" 'DEVBOX_CHECKPOINT_ENABLED'
+require_literal "$STATE_LOOP" 'DEVBOX_CHECKPOINT_INTERVAL_SECONDS:-3600'
+require_literal "$STATE_LOOP" 'DEVBOX_CHECKPOINT_TIMEOUT_SECONDS:-1200'
+require_literal "$STATE_LOOP" 'DEVBOX_FINAL_SAVE=0 timeout'
+require_literal "$STATE_LOOP" 'CHECKPOINT_SCRIPT'
+if grep -Fq 'DEVBOX_FINAL_SAVE=1' "$STATE_LOOP"; then
+  fail 'session loop must not publish the final snapshot twice'
 fi
 require_literal "$WORKFLOW" 'DEVBOX_SESSION_STARTED_AT='
 require_literal "$WORKFLOW" 'Final persistent state save'

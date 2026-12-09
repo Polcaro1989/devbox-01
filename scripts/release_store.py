@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -22,12 +23,15 @@ def validate(names):
     if not REQUIRED <= names or not any(PART.fullmatch(n) for n in names):
         raise ValueError("Incomplete snapshot")
 
-def select(release, assets):
+def select(release, assets, generation=None):
     body = (release.get("body") or "").strip()
     pointer = POINTER.fullmatch(body)
     if body.startswith("devbox-state-generation:") and not pointer:
         raise ValueError("Invalid generation pointer")
-    prefix = "g" + pointer.group(1) + "-" if pointer else ""
+    if generation is not None and not re.fullmatch(r"[0-9a-f]{32}", generation):
+        raise ValueError("Invalid explicit generation")
+    requested = generation or (pointer.group(1) if pointer else None)
+    prefix = "g" + requested + "-" if requested else ""
     result = {}
     for asset in assets:
         name = asset["name"]
@@ -36,7 +40,7 @@ def select(release, assets):
             if key in result or asset.get("state") != "uploaded":
                 raise ValueError("Duplicate or incomplete asset")
             result[key] = asset
-    if not result and not pointer:
+    if not result and not pointer and generation is None:
         return {}
     validate(result)
     return result
@@ -151,19 +155,38 @@ def publish(store, directory):
     if set(staged) != {p.name for p in files}:
         raise ValueError("Staged generation incomplete")
     store.commit(release, generation)
+    return generation
 
 def main():
     command, tag, directory = sys.argv[1:4]
+    requested_generation = sys.argv[4] if len(sys.argv) > 4 else ""
     store = Store(os.environ["DEVBOX_STATE_REPO"], os.environ["DEVBOX_STATE_TOKEN"], tag)
     if command == "publish":
-        publish(store, Path(directory))
+        print(publish(store, Path(directory)))
     else:
-        assets = current(store)
+        release = store.lookup()
+        assets = (select(release, store.assets(release), requested_generation or None)
+                  if release else {})
         if not assets:
             return 2
         if command == "fetch":
             for name, asset in assets.items():
                 store.download(asset, Path(directory) / name)
+        elif command == "digest":
+            # PR #11: the Release manifest is tiny; never download multi-GB
+            # encrypted chunks just to decide whether to skip a new upload.
+            digest_asset = assets["content.sha256"]
+            if not 60 <= digest_asset["size"] <= 256:
+                raise ValueError("Invalid size of remote content digest manifest")
+            with tempfile.TemporaryDirectory(prefix="devbox-release-digest-") as tmp:
+                digest_file = Path(tmp) / "content.sha256"
+                store.download(digest_asset, digest_file)
+                match = re.fullmatch(
+                    r"([0-9a-f]{64})  snapshot\.tar\.zst\n",
+                    digest_file.read_text(encoding="ascii"))
+                if not match:
+                    raise ValueError("Invalid remote content digest manifest")
+                print(match.group(1))
         elif command != "exists":
             raise ValueError("Unknown command")
     return 0

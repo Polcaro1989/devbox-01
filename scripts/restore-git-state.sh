@@ -33,7 +33,47 @@ mkdir -p "$payload_dir"
 snapshot_commit="release:$STATE_RELEASE_TAG"
 
 loaded_from_release=0
-if [[ "$STATE_BACKEND" != "git" ]] && state_has_gh_api; then
+pointer_content_hash=''
+
+# Prefer the immutable generation recorded in the selected project's Git
+# branch, so an interrupted next upload cannot silently change the recovery
+# point. Older branches with encrypted chunks remain backward compatible.
+if [[ "$STATE_BACKEND" == "git" || "${DEVBOX_STATE_COMMIT_RELEASE_POINTER:-0}" == 1 ]]; then
+  pointer_repo="$work_dir/pointer-repo"
+  git -C "$work_dir" init -q pointer-repo
+  git -C "$pointer_repo" remote add origin "$remote_url"
+  if state_probe_branch "$pointer_repo"; then
+    git -C "$pointer_repo" fetch -q --no-tags --depth=1 --filter=blob:none \
+      origin "refs/heads/$STATE_BRANCH"
+    pointer_file="$work_dir/release-pointer.txt"
+    if git -C "$pointer_repo" show FETCH_HEAD:release-pointer.txt > "$pointer_file" 2>/dev/null; then
+      pointer_format="$(sed -n '1p' "$pointer_file")"
+      pointer_tag="$(sed -n '2s/^release_tag=//p' "$pointer_file")"
+      pointer_generation="$(sed -n '3s/^generation=//p' "$pointer_file")"
+      pointer_content_hash="$(sed -n '4s/^content_sha256=//p' "$pointer_file")"
+      if [[ "$pointer_format" != 'format=devbox-release-pointer-v1' ||
+            "$pointer_tag" != "$STATE_RELEASE_TAG" ||
+            ! "$pointer_generation" =~ ^[0-9a-f]{32}$ ||
+            ! "$pointer_content_hash" =~ ^[0-9a-f]{64}$ ||
+            "$(wc -l < "$pointer_file")" -ne 4 ]]; then
+        echo 'Invalid immutable Release pointer in state branch.' >&2
+        exit 1
+      fi
+      state_has_gh_api || {
+        echo 'Release pointer requires authorized remote asset access.' >&2
+        exit 1
+      }
+      state_fetch_release_to_dir "$payload_dir" "$pointer_generation"
+      loaded_from_release=1
+      snapshot_commit="git-pointer:$(git -C "$pointer_repo" rev-parse FETCH_HEAD)"
+    fi
+  else
+    probe_status=$?
+    [[ "$probe_status" -eq 2 ]] || exit "$probe_status"
+  fi
+fi
+
+if (( loaded_from_release == 0 )) && [[ "$STATE_BACKEND" != "git" ]] && state_has_gh_api; then
   set +e
   state_fetch_release_to_dir "$payload_dir"
   rel_status=$?
@@ -79,6 +119,13 @@ if (( loaded_from_release == 0 )); then
 fi
 
 [[ -f "$payload_dir/manifest.sha256" && -f "$payload_dir/content.sha256" ]] || { echo 'Persistent state manifest is missing.' >&2; exit 1; }
+if [[ -n "$pointer_content_hash" ]]; then
+  actual_pointer_content="$(awk 'NR==1 {print $1}' "$payload_dir/content.sha256")"
+  [[ "$actual_pointer_content" == "$pointer_content_hash" ]] || {
+    echo 'Historical Release pointer content hash mismatch.' >&2
+    exit 1
+  }
+fi
 compgen -G "$payload_dir/state.part-*" >/dev/null || { echo 'Persistent state chunks are missing.' >&2; exit 1; }
 
 encrypted="$work_dir/snapshot.tar.zst.gpg"

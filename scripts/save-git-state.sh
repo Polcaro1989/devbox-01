@@ -15,6 +15,12 @@ SERVICE_BASELINE_FILE="${DEVBOX_SERVICE_BASELINE_FILE:-/tmp/devbox-service-basel
 
 state_require_env
 state_require_commands
+ZSTD_LEVEL="${DEVBOX_STATE_ZSTD_LEVEL:-1}"
+[[ "$ZSTD_LEVEL" =~ ^[1-9]$ ]] || {
+  echo 'DEVBOX_STATE_ZSTD_LEVEL must be between 1 and 9.' >&2
+  exit 2
+}
+snapshot_started=$SECONDS
 [[ -d "$PERSIST_ROOT" ]] || { echo "Persistent root does not exist: $PERSIST_ROOT" >&2; exit 1; }
 [[ -f "$EXCLUDES_FILE" ]] || { echo "State exclusions file does not exist: $EXCLUDES_FILE" >&2; exit 1; }
 
@@ -26,6 +32,7 @@ fi
 
 work_dir="$(mktemp -d /tmp/devbox-state-save.XXXXXX)"
 cleanup() {
+  echo "METRIC: snapshot total seconds=$((SECONDS - snapshot_started))"
   rm -rf "$work_dir"
 }
 trap cleanup EXIT
@@ -78,6 +85,7 @@ if [[ "$PERSIST_ROOT" == "/home/runner" ]] && command -v sudo >/dev/null 2>&1; t
   bash "$SCRIPT_DIR/system-delta-state.sh" save "$state_meta_dir"
 fi
 
+docker_started=$SECONDS
 full_docker_state="${DEVBOX_FULL_DOCKER_STATE:-auto}"
 if [[ ( "$full_docker_state" == "1" || ( "$full_docker_state" == "auto" && "$PERSIST_ROOT" == "/home/runner" ) ) ]] && command -v docker >/dev/null 2>&1; then
   mkdir -p "$PERSIST_ROOT/.devbox-system-state/docker-engine"
@@ -86,23 +94,27 @@ elif [[ -e "$PERSIST_ROOT/.config/devbox/docker-projects.tsv" || -e "$PERSIST_RO
   # Backward-compatible synthetic/legacy tests only. Real Actions runners use the full engine snapshot above.
   python3 "$SCRIPT_DIR/docker-project-state.py" save "$PERSIST_ROOT"
 fi
+echo "METRIC: snapshot docker seconds=$((SECONDS - docker_started))"
 
 archive="$work_dir/snapshot.tar.zst"
 encrypted="$work_dir/snapshot.tar.zst.gpg"
-verify_archive="$work_dir/verify.tar.zst"
 passfile="$work_dir/passphrase"
 publish_dir="$work_dir/publish"
 mkdir -p "$publish_dir"
 
 echo "Creating persistent-state archive from $PERSIST_ROOT ..."
-tar -I 'zstd -T0 -9' -cpf "$archive" \
+echo "METRIC: snapshot compression level=$ZSTD_LEVEL"
+compress_started=$SECONDS
+tar -I "zstd -T0 -$ZSTD_LEVEL" -cpf "$archive" \
   --anchored --exclude-from="$EXCLUDES_FILE" \
   -C "$PERSIST_ROOT" .
 
 content_hash="$(sha256sum "$archive" | awk '{print $1}')"
 printf '%s  snapshot.tar.zst\n' "$content_hash" > "$publish_dir/content.sha256"
+echo "METRIC: snapshot compress seconds=$((SECONDS - compress_started))"
 
 state_write_passphrase_file "$passfile"
+encrypt_started=$SECONDS
 gpg --batch --yes --pinentry-mode loopback \
   --passphrase-file "$passfile" \
   --symmetric --cipher-algo AES256 --compress-algo none \
@@ -110,21 +122,29 @@ gpg --batch --yes --pinentry-mode loopback \
 
 encrypted_hash="$(sha256sum "$encrypted" | awk '{print $1}')"
 printf '%s  snapshot.tar.zst.gpg\n' "$encrypted_hash" > "$publish_dir/manifest.sha256"
+echo "METRIC: snapshot encrypt seconds=$((SECONDS - encrypt_started))"
 
+verify_started=$SECONDS
 # Verify both integrity and decryptability before touching remote storage.
 (
   cd "$work_dir"
   sha256sum -c "$publish_dir/manifest.sha256"
 )
-gpg --batch --yes --pinentry-mode loopback \
-  --passphrase-file "$passfile" \
-  --output "$verify_archive" \
-  --decrypt "$encrypted" >/dev/null 2>&1
-[[ "$(sha256sum "$verify_archive" | awk '{print $1}')" == "$content_hash" ]] || {
+# Decrypt to a streaming SHA-256 sink: verification is byte-for-byte
+# equivalent but does not duplicate the entire multi-GB plaintext archive.
+decrypted_hash="$(
+  gpg --batch --yes --pinentry-mode loopback \
+    --passphrase-file "$passfile" \
+    --decrypt "$encrypted" 2>/dev/null |
+    sha256sum | awk '{print $1}'
+)"
+[[ "$decrypted_hash" == "$content_hash" ]] || {
   echo 'Decrypted archive verification failed.' >&2
   exit 1
 }
-tar --zstd -tf "$verify_archive" >/dev/null
+# The exact same plaintext archive was hashed above; list it to validate tar.
+tar --zstd -tf "$archive" >/dev/null
+echo "METRIC: snapshot verify seconds=$((SECONDS - verify_started))"
 
 encrypted_size="$(stat -c '%s' "$encrypted")"
 use_release=0
@@ -151,21 +171,53 @@ if (( use_release == 0 )) && (( encrypted_size > MAX_BYTES )); then
   fi
 fi
 
-# Skip redundant upload if plaintext content hash matches existing remote state.
+# PR #11: compare only lightweight digests. Never fetch multi-GB chunks
+# merely to determine whether the plaintext snapshot changed.
 if (( use_release == 1 )) && state_has_gh_api; then
-  probe_dir="$work_dir/probe-rel"
-  mkdir -p "$probe_dir"
-  if state_fetch_release_to_dir "$probe_dir"; then
-    if [[ -f "$probe_dir/content.sha256" ]]; then
-      current_content_hash="$(awk 'NR==1 {print $1}' "$probe_dir/content.sha256" || true)"
-      if [[ -n "$current_content_hash" && "$current_content_hash" == "$content_hash" ]]; then
+  current_content_hash=''
+  if [[ "${DEVBOX_STATE_COMMIT_RELEASE_POINTER:-0}" == 1 ]]; then
+    # Git is authoritative. A Release upload may have succeeded while Git
+    # push failed; do NOT skip before checking the committed Git pointer.
+    probe_repo="$work_dir/probe-pointer"
+    git -C "$work_dir" init -q probe-pointer
+    git -C "$probe_repo" remote add origin "$remote_url"
+    if state_probe_branch "$probe_repo"; then
+      phase_started=$SECONDS
+      pointer_content_hash="$(state_git_read_content_hash "$probe_repo")"
+      echo "METRIC: Git pointer digest lookup seconds=$((SECONDS - phase_started))"
+      if [[ "$pointer_content_hash" == "$content_hash" ]]; then
+        if current_content_hash="$(state_release_content_hash)"; then
+          [[ "$current_content_hash" =~ ^[0-9a-f]{64}$ ]] || {
+            echo 'Invalid Release digest response.' >&2; exit 1;
+          }
+          if [[ "$current_content_hash" == "$content_hash" ]]; then
+            echo 'Persistent state is unchanged; existing Git pointer and verified Release kept.'
+            exit 0
+          fi
+        else
+          status=$?
+          [[ "$status" == 2 ]] || exit "$status"
+        fi
+      fi
+    else
+      status=$?
+      [[ "$status" == 2 ]] || exit "$status"
+    fi
+  else
+    phase_started=$SECONDS
+    if current_content_hash="$(state_release_content_hash)"; then
+      echo "METRIC: Release manifest-only digest lookup seconds=$((SECONDS - phase_started))"
+      [[ "$current_content_hash" =~ ^[0-9a-f]{64}$ ]] || {
+        echo 'Invalid Release digest response.' >&2; exit 1;
+      }
+      if [[ "$current_content_hash" == "$content_hash" ]]; then
         echo 'Persistent state is unchanged; existing GitHub Release snapshot kept.'
         exit 0
       fi
+    else
+      status=$?
+      [[ "$status" == 2 ]] || exit "$status"
     fi
-  else
-    status=$?
-    [[ "$status" == 2 ]] || exit "$status"
   fi
 else
   probe_repo="$work_dir/probe"
@@ -188,6 +240,7 @@ else
   fi
 fi
 
+publish_started=$SECONDS
 split -b "$CHUNK_BYTES" -d -a 4 "$encrypted" "$publish_dir/state.part-"
 chunk_count="$(find "$publish_dir" -maxdepth 1 -type f -name 'state.part-*' | wc -l | tr -d ' ')"
 [[ "$chunk_count" -gt 0 ]] || { echo 'Snapshot splitting produced no chunks.' >&2; exit 1; }
@@ -206,9 +259,29 @@ chunks=$chunk_count
 EOF
 
 if (( use_release == 1 )); then
-  state_publish_release_from_dir "$publish_dir"
+  committed_generation="$(state_publish_release_from_dir "$publish_dir" | tail -n 1)"
   echo "Persistent state saved successfully to GitHub Release ($STATE_RELEASE_TAG): $encrypted_size encrypted bytes in $chunk_count chunk(s)."
-else
+  if [[ "${DEVBOX_STATE_COMMIT_RELEASE_POINTER:-0}" != 1 ]]; then
+    echo "METRIC: snapshot publish seconds=$((SECONDS - publish_started))"
+    exit 0
+  fi
+  [[ "$committed_generation" =~ ^[0-9a-f]{32}$ ]] || {
+    echo 'Release did not confirm an immutable generation ID; refusing Git pointer publication.' >&2
+    exit 1
+  }
+  # The Git branch now tracks only small immutable Release pointers. Large
+  # Docker snapshots remain in verified Release assets, not in Git history.
+  pointer_dir="$work_dir/release-pointer"
+  mkdir -p "$pointer_dir"
+  cat > "$pointer_dir/release-pointer.txt" <<EOF
+format=devbox-release-pointer-v1
+release_tag=$STATE_RELEASE_TAG
+generation=$committed_generation
+content_sha256=$content_hash
+EOF
+  publish_dir="$pointer_dir"
+fi
+
   publish_repo="$work_dir/publish-repo"
   mkdir -p "$publish_repo"
   git -C "$publish_repo" init -q
@@ -221,15 +294,37 @@ else
   phase_started=$SECONDS
   git -C "$publish_repo" add -A
   echo "METRIC: git add seconds=$((SECONDS - phase_started))"
-  phase_started=$SECONDS
-  git -C "$publish_repo" commit -q -m "devbox state $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  echo "METRIC: git commit seconds=$((SECONDS - phase_started))"
   git -C "$publish_repo" remote add origin "$remote_url"
 
-  # The remote ref changes only here, after the new state has been fully verified.
+  # Preserve every verified state generation in the same project's Git branch.
+  # Fetch commit/tree metadata only; avoid downloading previous large payloads.
+  parent_commit=''
+  if state_probe_branch "$publish_repo"; then
+    git -C "$publish_repo" fetch -q --no-tags --depth=1 --filter=blob:none \
+      origin "refs/heads/$STATE_BRANCH"
+    parent_commit="$(git -C "$publish_repo" rev-parse FETCH_HEAD)"
+  else
+    probe_status=$?
+    [[ "$probe_status" -eq 2 ]] || exit "$probe_status"
+  fi
+
   phase_started=$SECONDS
-  git -C "$publish_repo" push -q --force origin "HEAD:refs/heads/$STATE_BRANCH"
+  tree_id="$(git -C "$publish_repo" write-tree)"
+  if [[ -n "$parent_commit" ]]; then
+    new_commit="$(printf 'devbox state %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" |
+      git -C "$publish_repo" commit-tree "$tree_id" -p "$parent_commit")"
+  else
+    new_commit="$(printf 'devbox state %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" |
+      git -C "$publish_repo" commit-tree "$tree_id")"
+  fi
+  git -C "$publish_repo" update-ref "refs/heads/$STATE_BRANCH" "$new_commit"
+  echo "METRIC: git commit seconds=$((SECONDS - phase_started))"
+
+  # Never force-push. A concurrent writer's new commit must be rejected rather
+  # than overwritten; the previous snapshot stays reachable.
+  phase_started=$SECONDS
+  git -C "$publish_repo" push -q origin "refs/heads/$STATE_BRANCH:refs/heads/$STATE_BRANCH"
   echo "METRIC: git push seconds=$((SECONDS - phase_started)) bytes=$encrypted_size"
 
-  echo "Persistent state saved successfully to Git branch ($STATE_BRANCH): $encrypted_size encrypted bytes in $chunk_count chunk(s)."
-fi
+  echo "Persistent state saved successfully to Git branch ($STATE_BRANCH): verified generation in commit $new_commit."
+  echo "METRIC: snapshot publish seconds=$((SECONDS - publish_started))"

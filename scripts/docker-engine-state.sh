@@ -7,6 +7,11 @@ machine_root="${DEVBOX_MACHINE_ROOT:-/}"
 service_control="${DEVBOX_DOCKER_SERVICE_CONTROL:-1}"
 stop_timeout="${DEVBOX_DOCKER_STOP_TIMEOUT:-120}"
 final_save="${DEVBOX_FINAL_SAVE:-0}"
+docker_zstd_level="${DEVBOX_DOCKER_ZSTD_LEVEL:-1}"
+[[ "$docker_zstd_level" =~ ^[1-9]$ ]] || {
+  echo 'DEVBOX_DOCKER_ZSTD_LEVEL must be between 1 and 9.' >&2
+  exit 2
+}
 [[ "$final_save" == 0 || "$final_save" == 1 ]] || { echo 'Invalid DEVBOX_FINAL_SAVE' >&2; exit 2; }
 
 run_root() {
@@ -129,11 +134,13 @@ case "$mode" in
     tmp="$state_dir/engine.tar.zst.tmp"
     archive="$state_dir/engine.tar.zst"
     rm -f "$tmp"
+    engine_archive_started=$SECONDS
     if (( ${#present[@]} > 0 )); then
-      run_root tar --zstd --acls --xattrs --numeric-owner -cpf "$tmp" -C "$machine_root" "${present[@]}"
+      run_root tar -I "zstd -T0 -$docker_zstd_level" --acls --xattrs --numeric-owner -cpf "$tmp" -C "$machine_root" "${present[@]}"
     else
-      tar --zstd -cpf "$tmp" --files-from /dev/null
+      tar -I "zstd -T0 -$docker_zstd_level" -cpf "$tmp" --files-from /dev/null
     fi
+    echo "METRIC: Docker archive compression level=$docker_zstd_level seconds=$((SECONDS - engine_archive_started))"
     run_root chown "$(id -u):$(id -g)" "$tmp" 2>/dev/null || true
     mv "$tmp" "$archive"
     (cd "$state_dir" && sha256sum engine.tar.zst > engine.sha256)
