@@ -23,6 +23,11 @@ on:
         required: false
         default: 0
         type: number
+      qa_fixture:
+        description: Seed and verify real Docker SQLite state in isolated five-second QA sessions
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -61,6 +66,7 @@ jobs:
       DEVBOX_CHECKPOINT_SCRIPT: scripts/save-git-state.sh
       DEVBOX_SESSION_SECONDS: ${{ inputs.session_seconds || '19800' }}
       DEVBOX_TEST_CYCLE: ${{ inputs.test_cycle || '0' }}
+      DEVBOX_QA_FIXTURE: ${{ inputs.qa_fixture && '1' || '0' }}
 
     steps:
       - name: Checkout
@@ -108,6 +114,14 @@ jobs:
 
       - name: Restore persistent user state
         run: bash scripts/restore-git-state.sh
+
+      - name: Seed real QA database and running Docker container
+        if: ${{ inputs.qa_fixture == true && inputs.test_cycle == 0 && inputs.session_seconds < 60 }}
+        run: bash scripts/qa-real-restart-fixture.sh seed
+
+      - name: Verify restored QA database and running Docker container
+        if: ${{ inputs.qa_fixture == true && inputs.test_cycle == 1 && inputs.session_seconds < 60 }}
+        run: bash scripts/qa-real-restart-fixture.sh verify
 
       - name: Configure Git identity and GitHub authentication
         shell: bash
