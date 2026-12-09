@@ -42,6 +42,9 @@ jobs:
       DEVBOX_STATE_BACKEND: release
       DEVBOX_STATE_COMMIT_RELEASE_POINTER: '1'
       DEVBOX_STATE_RELEASE_TAG: devbox-state-${{ inputs.devbox_name || 'devbox-01' }}-${{ inputs.state_branch || 'container_wordpress_2027' }}
+      DEVBOX_INCREMENTAL_BACKEND: '1'
+      DEVBOX_DOCKER_HOT_SNAPSHOT: '1'
+      DEVBOX_COW_SIZE_GB: '40'
       DEVBOX_CHECKPOINT_ENABLED: '1'
       DEVBOX_CHECKPOINT_INTERVAL_SECONDS: '3600'
       DEVBOX_CHECKPOINT_TIMEOUT_SECONDS: '1200'
@@ -81,13 +84,16 @@ jobs:
       - name: Install minimal host dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends git zstd gnupg curl python3
+          sudo apt-get install -y --no-install-recommends git zstd gnupg curl python3 btrfs-progs rsync
           sudo rm -rf /var/lib/apt/lists/*
           git --version
           docker --version
           python3 --version
           apt-mark showmanual | sort -u > /tmp/devbox-apt-baseline.txt
           systemctl list-units --type=service --state=running --no-legend --no-pager | awk '{print $1}' | sort -u > /tmp/devbox-service-baseline.txt
+
+      - name: Prepare non-disruptive Docker snapshot filesystem
+        run: bash scripts/docker-cow-state.sh prepare
 
       - name: Restore persistent user state
         run: bash scripts/restore-git-state.sh
