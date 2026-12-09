@@ -163,6 +163,10 @@ else
   PERSIST_ROOT="$payload" \
   PERSIST_LOCK_FILE="$control/publish.lock" \
     bash "$SCRIPT_DIR/save-git-state.sh"
+  # A checkpoint is not complete until the primary project's branch records
+  # exactly which immutable Release chain now contains this generation.
+  bash "$SCRIPT_DIR/commit-online-checkpoint.sh" \
+    "$seq" "$run_id" "$online_branch" "${base_tag}-online-${run_id}"
 fi
 
 # Atomic local incremental inventory promotion only after remote success.
