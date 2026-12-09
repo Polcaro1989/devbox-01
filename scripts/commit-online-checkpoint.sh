@@ -1,113 +1,109 @@
 #!/usr/bin/env bash
-# Tiny online checkpoint index on the selected project branch; never replace
-# its last verified complete Release pointer.
+# Record each online checkpoint in the chosen project's existing Git branch.
+# Never checkout/download multi-GB legacy Git chunks, never force-push.
 set -Eeuo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/state-common.sh"
-sequence="${1:?Checkpoint sequence required}"
-run_id="${2:?GitHub run ID required}"
-online_branch="${3:?Online state branch required}"
-online_tag="${4:?Online Release tag required}"
+seq="${1:?Checkpoint sequence required}"
+run="${2:?Run ID required}"
+online_branch="${3:?Online checkpoint identifier required}"
+online_tag="${4:?Online release tag required}"
+generation="${5:?Verified immutable release generation required}"
 
-[[ "$sequence" =~ ^[1-9][0-9]{0,5}$ ]] || { echo 'Invalid checkpoint sequence.' >&2; exit 2; }
-[[ "$run_id" =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid GitHub run ID.' >&2; exit 2; }
-[[ "$online_branch" == "$STATE_BRANCH-online-$run_id" ]] || { echo 'Invalid online branch identity.' >&2; exit 2; }
-[[ "$online_tag" == "$STATE_RELEASE_TAG-online-$run_id" ]] || { echo 'Invalid online Release identity.' >&2; exit 2; }
+[[ "$seq" =~ ^[1-9][0-9]{0,5}$ ]] || { echo 'Invalid online sequence' >&2; exit 2; }
+[[ "$run" =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid run identity' >&2; exit 2; }
+[[ "$online_branch" == "$STATE_BRANCH-online-$run" ]] || { echo 'Unexpected checkpoint identity' >&2; exit 2; }
+[[ "$online_tag" == "$STATE_RELEASE_TAG-online-$run" ]] || { echo 'Unexpected Release tag' >&2; exit 2; }
+[[ "$generation" =~ ^[0-9a-f]{32}$ ]] || { echo 'Invalid immutable generation ID' >&2; exit 2; }
 git check-ref-format --branch "$STATE_BRANCH" >/dev/null
-git check-ref-format --branch "$online_branch" >/dev/null
 state_require_env
-
 umask 077
-work="$(mktemp -d /tmp/devbox-online-pointer.XXXXXX)"
+work="$(mktemp -d /tmp/devbox-online-index.XXXXXX)"
 trap 'rm -rf -- "$work"' EXIT
 state_prepare_git_auth "$work"
-remote="$(state_remote_url)"
-git init -q "$work/project"
-git -C "$work/project" remote add origin "$remote"
-if state_probe_branch "$work/project"; then
-  git -C "$work/project" fetch -q --no-tags --depth=1 --filter=blob:none \
-    origin "refs/heads/$STATE_BRANCH"
-else
-  echo 'No verified full project state; refusing orphan online index.' >&2
+repo="$work/repo"
+git init -q "$repo"
+git -C "$repo" remote add origin "$(state_remote_url)"
+if ! state_probe_branch "$repo"; then
+  echo 'No existing verified full project state; refusing to create an unbootable online chain' >&2
   exit 1
 fi
 
-git -C "$work/project" checkout -q -B publisher FETCH_HEAD
-# The project may contain a modern Git->Release pointer OR a verified
-# legacy Git archive. Never migrate/remove the old snapshot in a checkpoint.
-pointer="$work/project/release-pointer.txt"
-legacy="$work/project/content.sha256"
-if [[ -f "$pointer" && ! -L "$pointer" ]]; then
-  [[ "$(sed -n '1p' "$pointer")" == 'format=devbox-release-pointer-v1' ]] || exit 1
-  [[ "$(sed -n '2s/^release_tag=//p' "$pointer")" == "$STATE_RELEASE_TAG" ]] || exit 1
-  [[ "$(sed -n '3s/^generation=//p' "$pointer")" =~ ^[0-9a-f]{32}$ ]] || exit 1
-  [[ "$(sed -n '4s/^content_sha256=//p' "$pointer")" =~ ^[0-9a-f]{64}$ ]] || exit 1
-  [[ "$(wc -l < "$pointer")" == 4 ]] || exit 1
-  base="$pointer"
-elif [[ -f "$legacy" && ! -L "$legacy" ]]; then
-  # Legacy snapshots are identified by their immutable plaintext SHA-256.
-  read -r digest archive_name < "$legacy"
-  [[ "$digest" =~ ^[0-9a-f]{64}$ && "$archive_name" == snapshot.tar.zst ]] || {
-    echo 'Invalid legacy full-backup digest.' >&2
-    exit 1
-  }
-  [[ -f "$work/project/manifest.sha256" ]] || {
-    echo 'Legacy encrypted manifest missing.' >&2
-    exit 1
-  }
-  base="$legacy"
+# Fetch commit and tree, not archive blobs: the selected WordPress branch may
+# still store >1 GiB legacy encrypted Git chunks in the last full snapshot.
+git -C "$repo" fetch -q --no-tags --depth=1 --filter=blob:none origin "refs/heads/$STATE_BRANCH"
+head="$(git -C "$repo" rev-parse FETCH_HEAD)"
+full_hash=''
+if git -C "$repo" cat-file -e "$head:release-pointer.txt" 2>/dev/null; then
+  git -C "$repo" show "$head:release-pointer.txt" > "$work/full-pointer"
+  mapfile -t fields < "$work/full-pointer"
+  [[ "${#fields[@]}" == 4 &&
+      "${fields[0]}" == format=devbox-release-pointer-v1 &&
+      "${fields[1]}" == "release_tag=$STATE_RELEASE_TAG" &&
+      "${fields[2]}" =~ ^generation=[0-9a-f]{32}$ &&
+      "${fields[3]}" =~ ^content_sha256=[0-9a-f]{64}$ ]] || exit 1
+  full_hash="$(sha256sum "$work/full-pointer" | awk '{print $1}')"
+elif git -C "$repo" cat-file -e "$head:content.sha256" 2>/dev/null; then
+  git -C "$repo" show "$head:content.sha256" > "$work/full-pointer"
+  [[ "$(wc -l < "$work/full-pointer")" == 1 ]] || exit 1
+  read -r sha name < "$work/full-pointer"
+  [[ "$sha" =~ ^[0-9a-f]{64}$ && "$name" == snapshot.tar.zst ]] || exit 1
+  git -C "$repo" cat-file -e "$head:manifest.sha256" 2>/dev/null || exit 1
+  [[ -n "$(git -C "$repo" ls-tree "$head" | grep 'state.part-')" ]] || exit 1
+  full_hash="$(sha256sum "$work/full-pointer" | awk '{print $1}')"
 else
-  echo 'Verified full project pointer or legacy archive is missing.' >&2
+  echo 'Project has no verified full snapshot pointer' >&2
   exit 1
 fi
-full_hash="$(sha256sum "$base" | awk '{print $1}')"
 
-index="$work/project/online-index.txt"
-if [[ -f "$index" ]]; then
-  [[ ! -L "$index" ]] || exit 1
-  prev_format="$(sed -n '1p' "$index")"
-  prev_run="$(sed -n '2s/^run_id=//p' "$index")"
-  prev_seq="$(sed -n '3s/^sequence=//p' "$index")"
-  prev_full_hash="$(sed -n '6s/^full_pointer_sha256=//p' "$index")"
-  [[ "$prev_format" == 'format=devbox-online-index-v1' &&
-      "$prev_seq" =~ ^[1-9][0-9]{0,5}$ &&
-      "$prev_full_hash" =~ ^[0-9a-f]{64}$ ]] || {
-    echo 'Prior online index is invalid.' >&2
+previous_index="$work/previous-online-index"
+if git -C "$repo" cat-file -e "$head:online-index.txt" 2>/dev/null; then
+  git -C "$repo" show "$head:online-index.txt" > "$previous_index"
+  mapfile -t fields < "$previous_index"
+  [[ "${#fields[@]}" == 7 && "${fields[0]}" == format=devbox-online-index-v2 &&
+      "${fields[1]}" =~ ^run_id=[1-9][0-9]*$ &&
+      "${fields[2]}" =~ ^sequence=[1-9][0-9]{0,5}$ &&
+      "${fields[3]}" =~ ^online_branch= &&
+      "${fields[4]}" =~ ^online_release_tag= &&
+      "${fields[5]}" =~ ^generation=[0-9a-f]{32}$ &&
+      "${fields[6]}" =~ ^full_pointer_sha256=[0-9a-f]{64}$ ]] || {
+    echo 'Existing online index is malformed; preserving last verified backup' >&2
     exit 1
   }
-  if [[ "$prev_run" == "$run_id" ]]; then
-    [[ "$prev_full_hash" == "$full_hash" ]] || {
-      echo 'Full backup generation changed during the session.' >&2
-      exit 1
-    }
-    (( sequence == prev_seq + 1 )) || {
-      echo "Out-of-order online checkpoint: expected $((prev_seq + 1)), received $sequence" >&2
+  previous_run="${fields[1]#run_id=}"
+  previous_seq="${fields[2]#sequence=}"
+  if [[ "$previous_run" == "$run" ]]; then
+    [[ "${fields[6]#full_pointer_sha256=}" == "$full_hash" ]] || exit 1
+    (( seq == previous_seq + 1 )) || {
+      echo "Nonsequential generation, expected $((previous_seq + 1))" >&2
       exit 1
     }
   else
-    # A newly started runner MUST establish its own first complete online
-    # baseline. Older indices remain recoverable in Git history.
-    [[ "$sequence" == 1 ]] || {
-      echo 'New session must start with online checkpoint #1.' >&2
-      exit 1
-    }
+    [[ "$seq" == 1 ]] || { echo 'New run needs first incremental baseline' >&2; exit 1; }
   fi
 else
-  [[ "$sequence" == 1 ]] || { echo 'Missing first online checkpoint.' >&2; exit 1; }
+  [[ "$seq" == 1 ]] || { echo 'Missing first incremental generation' >&2; exit 1; }
 fi
 
-cat > "$index" <<EOF
-format=devbox-online-index-v1
-run_id=$run_id
-sequence=$sequence
+cat > "$work/online-index.txt" <<EOF
+format=devbox-online-index-v2
+run_id=$run
+sequence=$seq
 online_branch=$online_branch
 online_release_tag=$online_tag
+generation=$generation
 full_pointer_sha256=$full_hash
 EOF
 
-git -C "$work/project" config user.name devbox-state-bot
-git -C "$work/project" config user.email devbox-state-bot@users.noreply.github.com
-git -C "$work/project" add -- online-index.txt
-git -C "$work/project" commit -q -m "devbox online checkpoint #$sequence (run $run_id)"
-git -C "$work/project" push -q origin HEAD:"refs/heads/$STATE_BRANCH"
-echo "PASS: online checkpoint #$sequence recorded on project branch $STATE_BRANCH."
+# Git plumbing modifies exactly one tiny index blob in the existing full
+# snapshot tree, without checking out the legacy multi-GB archive.
+export GIT_INDEX_FILE="$work/git-index"
+git -C "$repo" read-tree "$head"
+blob="$(git -C "$repo" hash-object -w "$work/online-index.txt")"
+git -C "$repo" update-index --add --cacheinfo "100644,$blob,online-index.txt"
+tree="$(git -C "$repo" write-tree)"
+commit="$(git -C "$repo" -c user.name=devbox-state-bot \
+  -c user.email=devbox-state-bot@users.noreply.github.com \
+  commit-tree "$tree" -p "$head" -m "devbox online checkpoint #$seq (run $run)")"
+git -C "$repo" push -q origin "$commit:refs/heads/$STATE_BRANCH"
+echo "PASS: online checkpoint #$seq referenced by commit $commit on branch $STATE_BRANCH"
