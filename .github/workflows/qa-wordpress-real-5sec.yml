@@ -75,7 +75,15 @@ jobs:
             fi
             sleep 2
           done
-          test "$ready" = 1
+          if [[ "$ready" != 1 ]]; then
+            echo 'FAIL: MySQL authenticated readiness query did not pass'
+            docker ps -a --format 'name={{.Names}} status={{.Status}} image={{.Image}}'
+            docker logs --tail 65 qa-wp-real-db 2>&1 | sed -E 's/([Pp]assword[^:]*:).*/\1 [redacted]/'
+            docker inspect -f 'mysql_state={{.State.Status}} exit_code={{.State.ExitCode}} oom={{.State.OOMKilled}}' qa-wp-real-db
+            docker exec qa-wp-real-db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --protocol=tcp -h127.0.0.1 -uroot -e "SELECT 1"' || true
+            df -h /var/lib/docker || true
+            exit 1
+          fi
           for n in $(seq 1 90); do
             if curl -sS -o "$RUNNER_TEMP/qa-wp-first.html" --max-time 3 http://127.0.0.1:18080/; then
               if test -s "$RUNNER_TEMP/qa-wp-first.html"; then break; fi
