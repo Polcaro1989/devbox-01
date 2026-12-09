@@ -85,6 +85,11 @@ if [[ "$PERSIST_ROOT" == "/home/runner" ]] && command -v sudo >/dev/null 2>&1; t
   bash "$SCRIPT_DIR/system-delta-state.sh" save "$state_meta_dir"
 fi
 
+# Persist application-consistent SQL exports for targeted disaster recovery.
+# Hot snapshots remain crash-consistent; dumps are verified independently.
+if [[ "${DEVBOX_DB_LOGICAL_BACKUP:-0}" == 1 && "${DEVBOX_FINAL_SAVE:-0}" != 1 ]]; then
+  bash "$SCRIPT_DIR/database-logical-state.sh" capture "$PERSIST_ROOT/.devbox-system-state/db-logical"
+fi
 docker_started=$SECONDS
 full_docker_state="${DEVBOX_FULL_DOCKER_STATE:-auto}"
 if [[ ( "$full_docker_state" == "1" || ( "$full_docker_state" == "auto" && "$PERSIST_ROOT" == "/home/runner" ) ) ]] && command -v docker >/dev/null 2>&1; then
