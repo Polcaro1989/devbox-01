@@ -102,11 +102,16 @@ PYTHON
   while IFS= read -r name; do
     [[ -n "$name" ]] || continue
     mount="$(docker volume inspect --format '{{.Mountpoint}}' "$name")"
-    [[ -d "$mount" && ! -L "$mount" ]] || {
-      echo "Invalid local volume mount: $name" >&2; exit 1;
-    }
+    # Docker's volume root is commonly not traversable by the runner user.
+    # Validate it with read-only sudo when unprivileged stat cannot see it.
+    if [[ -d "$mount" && ! -L "$mount" ]]; then
+      :
+    elif ! sudo test -d "$mount" || sudo test -L "$mount"; then
+      echo "Invalid local volume mount: $name" >&2
+      exit 1
+    fi
     [[ -f "$inventory/volume-$name.snar" ]] || : > "$inventory/volume-$name.snar"
-    if [[ -r "$mount" ]]; then
+    if [[ -r "$mount" && -x "$mount" ]]; then
       tar --listed-incremental="$inventory/volume-$name.snar" \
         -I 'zstd -T0 -1' -cpf "$payload/volumes/$name.tar.zst" -C "$mount" .
     else
