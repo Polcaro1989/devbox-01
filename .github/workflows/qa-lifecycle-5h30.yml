@@ -1,0 +1,103 @@
+name: qa-lifecycle-real-5h30
+
+# One QA-only long session, followed by ONE terminal verification receiver.
+on:
+  push:
+    branches:
+      - qa/e2e-5h30-20261209
+    paths:
+      - .github/workflows/qa-lifecycle-5h30.yml
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: qa-lifecycle-real-5h30-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  real-deadline-docker-backup-dispatch:
+    if: github.repository == 'Polcaro1989/devbox-01' && github.ref == 'refs/heads/qa/e2e-5h30-20261209'
+    runs-on: ubuntu-latest
+    timeout-minutes: 358
+    env:
+      DEVBOX_NAME: qa-five-hours-thirty-20261209
+      DEVBOX_STATE_REPO: ${{ github.repository }}-storage
+      DEVBOX_STATE_TOKEN: ${{ secrets.DEVBOX_STATE_TOKEN }}
+      DEVBOX_STATE_PASSWORD: qa-synthetic-lifecycle-five-hours-thirty-only-not-customer
+      DEVBOX_STATE_BRANCH: qa-e2e-5h30-state-20261209
+      DEVBOX_STATE_BACKEND: release
+      DEVBOX_STATE_RELEASE_TAG: qa-lifecycle-5h30-20261209
+      DEVBOX_STATE_COMMIT_RELEASE_POINTER: '1'
+      DEVBOX_FULL_DOCKER_STATE: '1'
+      DEVBOX_DOCKER_SERVICE_CONTROL: '1'
+      DEVBOX_CHECKPOINT_ENABLED: '1'
+      DEVBOX_CHECKPOINT_INTERVAL_SECONDS: '3600'
+      DEVBOX_CHECKPOINT_TIMEOUT_SECONDS: '1200'
+      DEVBOX_CHECKPOINT_SCRIPT: tests/qa-live-hourly-checkpoint.sh
+      DEVBOX_SESSION_SECONDS: '19800'
+      DEVBOX_STOP_POLL_SECONDS: '5'
+      DEVBOX_SESSION_CONTROL_DIR: /tmp/qa-session-long
+      PERSIST_ROOT: /tmp/qa-user-long
+      PERSIST_LOCK_FILE: /tmp/qa-long.lock
+    steps:
+      - name: Checkout QA scripts, no production changes
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install snapshot tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends zstd gnupg
+      - name: Create actual running Docker service and persistent volume in disposable runner
+        run: |
+          set -Eeuo pipefail
+          mkdir -p "$PERSIST_ROOT/site" "$DEVBOX_SESSION_CONTROL_DIR"
+          docker pull alpine:3.23
+          docker volume create qa_lifecycle_5h30_volume >/dev/null
+          docker run -d --name qa-lifecycle-5h30-container \
+            --mount type=volume,source=qa_lifecycle_5h30_volume,target=/data \
+            alpine:3.23 sh -c 'while :; do sleep 300; done'
+          test "$(docker inspect -f '{{.State.Running}}' qa-lifecycle-5h30-container)" = true
+          printf 'initial-volume\n' | docker exec -i qa-lifecycle-5h30-container sh -c 'cat > /data/checkpoint.txt'
+          printf 'qa-lifecycle\n' > "$PERSIST_ROOT/site/site-origin.txt"
+          printf 'qa-initial\n' > "$PERSIST_ROOT/site/site-state.txt"
+          printf '0\n' > "$PERSIST_ROOT/site/checkpoint-count.txt"
+          (cd "$PERSIST_ROOT/site" && sha256sum site-origin.txt site-state.txt checkpoint-count.txt > site-hash.sha256)
+          echo "DEVBOX_SESSION_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+          echo 'PASS: actual Docker service and volume online; REAL 5h30 countdown initialized'
+      - name: Keep machine online for 5h30 REAL TIME and publish hourly persistent checkpoints
+        run: |
+          set -Eeuo pipefail
+          before="$(date +%s)"
+          bash scripts/state-session-loop.sh
+          after="$(date +%s)"
+          test "$(cat "$DEVBOX_SESSION_CONTROL_DIR/devbox-session-end-reason-$GITHUB_RUN_ID")" = deadline
+          elapsed=$((after-before))
+          test "$elapsed" -ge 19795 && test "$elapsed" -le 19860
+          test "$(cat "$PERSIST_ROOT/site/checkpoint-count.txt")" = 5
+          test "$(docker inspect -f '{{.State.Running}}' qa-lifecycle-5h30-container)" = true
+          echo "PASS: real 5h30 elapsed=${elapsed}s; 5 hourly backups restored running Docker"
+      - name: Final full Docker-engine snapshot and REAL private remote release + Git branch pointer
+        run: |
+          set -Eeuo pipefail
+          printf 'qa-final-five-hours-thirty\n' > "$PERSIST_ROOT/site/site-state.txt"
+          printf 'volume-final-5h30\n' | docker exec -i qa-lifecycle-5h30-container sh -c 'cat > /data/checkpoint.txt'
+          (cd "$PERSIST_ROOT/site" && sha256sum site-origin.txt site-state.txt checkpoint-count.txt > site-hash.sha256)
+          DEVBOX_FINAL_SAVE=1 bash scripts/save-git-state.sh
+          if sudo systemctl is-active --quiet docker.service; then
+            echo 'FAIL: Docker incorrectly restarted during final checkpoint' >&2
+            exit 1
+          fi
+          bash scripts/restore-git-state.sh --audit
+          echo 'PASS: real 5h30 final Docker state encrypted, published to private storage, integrity audited'
+      - name: Restart automatically ONLY on verified deadline and successful final persistence
+        if: success()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DEVBOX_WORKFLOW_FILE: actions-desktop.yml
+        run: |
+          set -Eeuo pipefail
+          bash scripts/restart-actions-server.sh
+          echo 'PASS: real GitHub automatic restart dispatched; independent new runner will verify Docker volume and Git checkpoint history'
