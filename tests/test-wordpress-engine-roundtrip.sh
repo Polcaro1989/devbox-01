@@ -148,7 +148,7 @@ echo 'AUDIT: read/decrypt/extract/compare snapshot inside disposable directory'
 bash "$qa_scripts/restore-git-state.sh" --audit
 test ! -e "$dst" || fail 'Audit-only restore modified target'
 echo 'RESTORE: restore home, Docker engine, containers and volumes from chunked encrypted Release generation'
-bash "$repo_root/scripts/restore-git-state.sh"
+bash "$qa_scripts/restore-git-state.sh"
 test "$(cat "$dst/client-marker.txt")" = wdo-qa-configuration-survives ||
   fail 'Client configuration marker was not restored'
 
