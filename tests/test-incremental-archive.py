@@ -56,7 +56,7 @@ with tempfile.TemporaryDirectory(prefix="devbox-incremental-") as d:
 
     referenced = {item["asset"] for item in m2["chunks"]}
     one = next((staged2 / name for name in sorted(referenced)
-                if (staged2 / name).is_file())
+                if (staged2 / name).is_file()))
     one.write_bytes(b"tampered")
     try:
         reconstruct(m2, staged2, root / "tampered.tar", "strong-qa-only-password")
