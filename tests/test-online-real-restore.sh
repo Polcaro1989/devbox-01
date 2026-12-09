@@ -35,12 +35,11 @@ for commit in "${commits[@]}"; do
   payload="$work/payload-$i"
   state_fetch_release_to_dir "$pub" "$generation"
   cat "$pub"/state.part-* > "$work/snapshot-$i.tar.zst.gpg"
-  (cd "$work" && sha256sum -c "$pub/manifest.sha256" >/dev/null) || {
-    # The original manifest uses the canonical original encrypted basename.
-    actual="$(sha256sum "$work/snapshot-$i.tar.zst.gpg" | awk '{print $1}')"
-    expected="$(awk 'NR==1 {print $1}' "$pub/manifest.sha256")"
-    [[ "$actual" == "$expected" ]] || exit 1
-  }
+  # The remote manifest refers to the canonical encrypted basename, while
+  # each isolated QA generation uses its own local filename.
+  actual="$(sha256sum "$work/snapshot-$i.tar.zst.gpg" | awk '{print $1}')"
+  expected="$(awk 'NR==1 {print $1}' "$pub/manifest.sha256")"
+  [[ "$actual" == "$expected" ]] || { echo "FAIL: encrypted generation $i hash" >&2; exit 1; }
   passfile="$work/passphrase"
   printf '%s\n' "$STATE_PASSWORD" > "$passfile"
   chmod 600 "$passfile"
@@ -64,8 +63,14 @@ done
   { echo 'FAIL: named WordPress volume incremental replay' >&2; exit 1; }
 test -s "$work/restored-home/project/unchanged-data.bin"
 
-mysql_sql="$last_sql/$(ls "$last_sql" | grep -E '^qa-hot-mysql-[0-9]+\.mysql\.sql$' | head -1)"
-[[ -s "$mysql_sql" ]] || { echo 'FAIL: MySQL SQL dump missing' >&2; exit 1; }
+# Docker reports short container IDs in docker ps, never its friendly name.
+shopt -s nullglob
+sql_files=("$last_sql"/*.mysql.sql)
+[[ "${#sql_files[@]}" == 1 && -s "${sql_files[0]}" ]] || {
+  echo 'FAIL: expected exactly one complete MySQL SQL dump' >&2; exit 1;
+}
+mysql_sql="${sql_files[0]}"
+echo 'PASS: both encrypted incremental generations replayed and MySQL dump recovered'
 docker pull mysql:8.4
 docker run -d --name qa-hot-restore-db -e MYSQL_ROOT_PASSWORD=qa-hot-root-pass mysql:8.4 >/dev/null
 ready=0
