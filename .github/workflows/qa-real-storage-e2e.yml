@@ -1,0 +1,40 @@
+name: qa-real-storage-e2e
+
+on:
+  push:
+    branches:
+      - qa/hourly-checkpoints-20261209
+    paths:
+      - .github/workflows/qa-real-storage-e2e.yml
+      - tests/test-real-storage-e2e.sh
+      - scripts/save-git-state.sh
+      - scripts/restore-git-state.sh
+      - scripts/state-common.sh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qa-real-storage-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  real-private-storage:
+    if: github.repository == 'Polcaro1989/devbox-01' && github.ref == 'refs/heads/qa/hourly-checkpoints-20261209'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DEVBOX_STATE_REPO: ${{ github.repository }}-storage
+      DEVBOX_STATE_TOKEN: ${{ secrets.DEVBOX_STATE_TOKEN }}
+    steps:
+      - name: Checkout QA code only
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install cryptography and state tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends zstd gnupg
+      - name: Run actual private-storage Git and Release QA acceptance test
+        run: bash tests/test-real-storage-e2e.sh
