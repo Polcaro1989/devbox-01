@@ -151,21 +151,53 @@ if (( use_release == 0 )) && (( encrypted_size > MAX_BYTES )); then
   fi
 fi
 
-# Skip redundant upload if plaintext content hash matches existing remote state.
+# PR #11: compare only lightweight digests. Never fetch multi-GB chunks
+# merely to determine whether the plaintext snapshot changed.
 if (( use_release == 1 )) && state_has_gh_api; then
-  probe_dir="$work_dir/probe-rel"
-  mkdir -p "$probe_dir"
-  if state_fetch_release_to_dir "$probe_dir"; then
-    if [[ -f "$probe_dir/content.sha256" ]]; then
-      current_content_hash="$(awk 'NR==1 {print $1}' "$probe_dir/content.sha256" || true)"
-      if [[ -n "$current_content_hash" && "$current_content_hash" == "$content_hash" ]]; then
+  current_content_hash=''
+  if [[ "${DEVBOX_STATE_COMMIT_RELEASE_POINTER:-0}" == 1 ]]; then
+    # Git is authoritative. A Release upload may have succeeded while Git
+    # push failed; do NOT skip before checking the committed Git pointer.
+    probe_repo="$work_dir/probe-pointer"
+    git -C "$work_dir" init -q probe-pointer
+    git -C "$probe_repo" remote add origin "$remote_url"
+    if state_probe_branch "$probe_repo"; then
+      phase_started=$SECONDS
+      pointer_content_hash="$(state_git_read_content_hash "$probe_repo")"
+      echo "METRIC: Git pointer digest lookup seconds=$((SECONDS - phase_started))"
+      if [[ "$pointer_content_hash" == "$content_hash" ]]; then
+        if current_content_hash="$(state_release_content_hash)"; then
+          [[ "$current_content_hash" =~ ^[0-9a-f]{64}$ ]] || {
+            echo 'Invalid Release digest response.' >&2; exit 1;
+          }
+          if [[ "$current_content_hash" == "$content_hash" ]]; then
+            echo 'Persistent state is unchanged; existing Git pointer and verified Release kept.'
+            exit 0
+          fi
+        else
+          status=$?
+          [[ "$status" == 2 ]] || exit "$status"
+        fi
+      fi
+    else
+      status=$?
+      [[ "$status" == 2 ]] || exit "$status"
+    fi
+  else
+    phase_started=$SECONDS
+    if current_content_hash="$(state_release_content_hash)"; then
+      echo "METRIC: Release manifest-only digest lookup seconds=$((SECONDS - phase_started))"
+      [[ "$current_content_hash" =~ ^[0-9a-f]{64}$ ]] || {
+        echo 'Invalid Release digest response.' >&2; exit 1;
+      }
+      if [[ "$current_content_hash" == "$content_hash" ]]; then
         echo 'Persistent state is unchanged; existing GitHub Release snapshot kept.'
         exit 0
       fi
+    else
+      status=$?
+      [[ "$status" == 2 ]] || exit "$status"
     fi
-  else
-    status=$?
-    [[ "$status" == 2 ]] || exit "$status"
   fi
 else
   probe_repo="$work_dir/probe"
