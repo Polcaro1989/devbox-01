@@ -5,6 +5,8 @@ on:
     paths:
       - .github/workflows/qa-online-real-storage-e2e.yml
       - scripts/save-online-checkpoint.sh
+      - scripts/commit-online-checkpoint.sh
+      - scripts/release_store.py
       - tests/test-online-real-publish.sh
       - tests/test-online-real-restore.sh
 permissions:
