@@ -1,0 +1,76 @@
+name: qa-deadline-real-restart
+
+# QA-only variant. The real main branch workflow is NOT changed.
+on:
+  push:
+    branches:
+      - qa/deadline-restart-20261209
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  qa-expiration-dispatch:
+    if: github.ref == 'refs/heads/qa/deadline-restart-20261209' && github.actor == 'Polcaro1989'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Check out unchanged production scripts
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install local QA snapshot dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends zstd gnupg
+      - name: Accelerate five-hour deadline on disposable runner
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          export DEVBOX_SESSION_CONTROL_DIR="$RUNNER_TEMP/qa-expiry-control"
+          mkdir -p "$DEVBOX_SESSION_CONTROL_DIR"
+          export DEVBOX_SESSION_STARTED_AT="$(date +%s)"
+          export DEVBOX_SESSION_SECONDS=5
+          export DEVBOX_STOP_POLL_SECONDS=1
+          bash scripts/state-session-loop.sh
+          reason="$(cat "$DEVBOX_SESSION_CONTROL_DIR/devbox-session-end-reason-$GITHUB_RUN_ID")"
+          test "$reason" = deadline
+          echo "PASS: planned deadline expired without manual stop"
+      - name: Save and restore verified QA snapshot BEFORE any restart
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          export DEVBOX_STATE_REMOTE_URL="$RUNNER_TEMP/qa-expiry-state.git"
+          export DEVBOX_STATE_PASSWORD='ci-only-qa-expiry-state-not-production'
+          export DEVBOX_STATE_BRANCH='qa-expiry-state-20261209'
+          export DEVBOX_STATE_BACKEND=git
+          export DEVBOX_FULL_DOCKER_STATE=0
+          export PERSIST_LOCK_FILE="$RUNNER_TEMP/qa-state.lock"
+          export PERSIST_ROOT="$RUNNER_TEMP/qa-home"
+          mkdir -p "$PERSIST_ROOT/wordpress"
+          printf '%s\n' 'qa-only-client-marker-after-timeout' > "$PERSIST_ROOT/wordpress/client-state.txt"
+          git init -q --bare "$DEVBOX_STATE_REMOTE_URL"
+          bash scripts/save-git-state.sh
+          git --git-dir="$DEVBOX_STATE_REMOTE_URL" rev-parse --verify refs/heads/qa-expiry-state-20261209
+          export PERSIST_ROOT="$RUNNER_TEMP/qa-recovered"
+          bash scripts/restore-git-state.sh --audit
+          test ! -e "$PERSIST_ROOT"
+          bash scripts/restore-git-state.sh
+          test "$(cat "$PERSIST_ROOT/wordpress/client-state.txt")" = qa-only-client-marker-after-timeout
+          echo 'PASS: fake customer edit survived immutable encrypted final Git snapshot and restore'
+      - name: Request exactly one REAL GitHub Actions restart after deadline and verified save
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DEVBOX_NAME: qa-expiry-20261209
+          DEVBOX_STATE_BRANCH: qa-expiry-state-20261209
+          DEVBOX_WORKFLOW_FILE: actions-desktop.yml
+        run: |
+          set -Eeuo pipefail
+          export DEVBOX_SESSION_CONTROL_DIR="$RUNNER_TEMP/qa-expiry-control"
+          # The verification branch contains a terminal verification-only job,
+          # so it cannot recursively start new sessions.
+          export GITHUB_REF_NAME=qa/deadline-verify-20261209
+          bash scripts/restart-actions-server.sh
+          echo 'PASS: GitHub API accepted an actual isolated restart workflow dispatch'
