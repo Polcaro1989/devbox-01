@@ -59,3 +59,18 @@ if DEVBOX_CHECKPOINT_ENABLED=invalid bash "$base/scripts/state-session-loop.sh" 
   exit 1
 fi
 echo 'PASS: invalid configuration rejected'
+
+
+echo 'BDD: a dedicated pre-final checkpoint runs before deadline even without a regular checkpoint'
+: > "$QA_EVENT_LOG"
+export GITHUB_RUN_ID=557703
+export DEVBOX_SESSION_STARTED_AT=$(( $(date +%s) - 8 ))
+export DEVBOX_SESSION_SECONDS=12
+export DEVBOX_CHECKPOINT_INTERVAL_SECONDS=60
+export DEVBOX_PREFINAL_CHECKPOINT_SECONDS=3
+bash "$base/scripts/state-session-loop.sh"
+[[ "$(wc -l < "$QA_EVENT_LOG")" -eq 1 ]]
+[[ "$(cat "$tmp/devbox-session-end-reason-557703")" == deadline ]]
+[[ -s "$tmp/devbox-checkpoint-success-557703" ]]
+unset DEVBOX_SESSION_STARTED_AT
+echo 'PASS: pre-final checkpoint executes once in the last minute window'
