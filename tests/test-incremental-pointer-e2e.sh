@@ -102,3 +102,69 @@ if DEVBOX_STATE_BRANCH=project-dotnet DEVBOX_STATE_RELEASE_TAG=project-dotnet-re
 fi
 test ! -e "$tmp/should-not-restore"
 echo 'PASS: corrupted historical encrypted block rejected before application state extraction'
+
+
+# Integration of hot Docker checkpoints with immutable incremental Release:
+# active Docker workloads must never be stopped by periodic publication.
+(
+  mock="$tmp/docker-multi"
+  mkdir -p "$mock/bin" "$mock/machine/var/lib/docker/volumes/wp/_data" "$mock/machine/var/lib/docker/volumes/api/_data" "$mock/machine/var/lib/containerd" "$mock/home"
+  echo 'wordpress-database-v1' > "$mock/machine/var/lib/docker/volumes/wp/_data/content"
+  echo 'api-database-v1' > "$mock/machine/var/lib/docker/volumes/api/_data/content"
+  printf 'multi-project-home\n' > "$mock/home/source.txt"
+  export QA_DOCKER_SOURCE="$mock/machine" QA_DOCKER_VIEW="$mock/view" QA_DOCKER_EVENT_LOG="$mock/events"
+  cat > "$mock/bin/docker" <<'INNER'
+#!/usr/bin/env bash
+case "$1" in
+  info) exit 0 ;;
+  ps) printf 'wp-container\napi-container\n' ;;
+  *) echo "$*" >> "$QA_DOCKER_EVENT_LOG"; exit 98 ;;
+esac
+INNER
+  cat > "$mock/bin/systemctl" <<'INNER'
+#!/usr/bin/env bash
+case "$1" in
+  is-active) exit 0 ;;
+  *) echo "$*" >> "$QA_DOCKER_EVENT_LOG"; exit 98 ;;
+esac
+INNER
+  cat > "$mock/cow.sh" <<'INNER'
+#!/usr/bin/env bash
+case "$1" in
+  begin)
+    [[ "${QA_HOT_FAIL:-0}" != 1 ]] || exit 77
+    mkdir -p "$QA_DOCKER_VIEW/var/lib/docker" "$QA_DOCKER_VIEW/var/lib/containerd"
+    cp -a "$QA_DOCKER_SOURCE/var/lib/docker/." "$QA_DOCKER_VIEW/var/lib/docker/"
+    echo "$QA_DOCKER_VIEW" ;;
+  end) rm -rf "$2" ;;
+  *) exit 2 ;;
+esac
+INNER
+  chmod +x "$mock/bin/"* "$mock/cow.sh"
+  export PATH="$mock/bin:$PATH"
+  export DEVBOX_DOCKER_SERVICE_CONTROL=1 DEVBOX_DOCKER_HOT_SNAPSHOT=1 DEVBOX_FULL_DOCKER_STATE=1
+  export DEVBOX_COW_SCRIPT="$mock/cow.sh"
+  export DEVBOX_MACHINE_ROOT="$mock/machine"
+  export DEVBOX_STATE_BRANCH=qa-multiple-docker-projects DEVBOX_STATE_RELEASE_TAG=qa-multiple-docker-projects-release
+  export PERSIST_ROOT="$mock/home" DEVBOX_FINAL_SAVE=0
+  bash "$tmp/scripts/save-git-state.sh" >/dev/null
+  initial_ref="$(git --git-dir="$DEVBOX_STATE_REMOTE_URL" rev-parse refs/heads/"$DEVBOX_STATE_BRANCH")"
+  echo 'wordpress-database-v2' > "$mock/machine/var/lib/docker/volumes/wp/_data/content"
+  echo 'api-database-v2' > "$mock/machine/var/lib/docker/volumes/api/_data/content"
+  bash "$tmp/scripts/save-git-state.sh" >/dev/null
+  second_ref="$(git --git-dir="$DEVBOX_STATE_REMOTE_URL" rev-parse refs/heads/"$DEVBOX_STATE_BRANCH")"
+  [[ "$second_ref" != "$initial_ref" ]]
+  test ! -s "$QA_DOCKER_EVENT_LOG"
+  if QA_HOT_FAIL=1 bash "$tmp/scripts/save-git-state.sh" >/dev/null 2>&1; then
+    echo 'FAIL: failed Docker hot checkpoint published a state pointer' >&2; exit 1
+  fi
+  [[ "$(git --git-dir="$DEVBOX_STATE_REMOTE_URL" rev-parse refs/heads/"$DEVBOX_STATE_BRANCH")" == "$second_ref" ]]
+  export DEVBOX_DOCKER_SERVICE_CONTROL=0 DEVBOX_DOCKER_HOT_SNAPSHOT=0
+  export DEVBOX_MACHINE_ROOT="$mock/restored-machine" PERSIST_ROOT="$mock/restored-home"
+  mkdir -p "$DEVBOX_MACHINE_ROOT"
+  bash "$tmp/scripts/restore-git-state.sh" >/dev/null
+  [[ "$(cat "$DEVBOX_MACHINE_ROOT/var/lib/docker/volumes/wp/_data/content")" == wordpress-database-v2 ]]
+  [[ "$(cat "$DEVBOX_MACHINE_ROOT/var/lib/docker/volumes/api/_data/content")" == api-database-v2 ]]
+  [[ "$(cat "$PERSIST_ROOT/source.txt")" == multi-project-home ]]
+  echo 'PASS: live Docker checkpoint + incremental Release restore preserves multiple independent volume datasets'
+)
