@@ -257,7 +257,8 @@ if [[ "$PERSIST_ROOT" == "/home/runner" ]]; then
   fi
 fi
 
-if [[ -f "$PERSIST_ROOT/.devbox-system-state/docker-engine/engine.tar.zst" ]]; then
+if [[ -f "$PERSIST_ROOT/.devbox-system-state/docker-engine/engine.tar" ||
+      -f "$PERSIST_ROOT/.devbox-system-state/docker-engine/engine.tar.zst" ]]; then
   bash "$SCRIPT_DIR/docker-engine-state.sh" restore "$PERSIST_ROOT/.devbox-system-state/docker-engine"
 elif [[ -e "$PERSIST_ROOT/.config/devbox/docker-projects.tsv" || -e "$PERSIST_ROOT/.devbox-docker-state" ]]; then
   # Backward compatibility for snapshots created before full-engine persistence.
