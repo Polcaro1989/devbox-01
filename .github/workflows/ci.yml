@@ -2,7 +2,7 @@ name: devbox-ci
 
 on:
   push:
-    branches: [main, feat/hourly-persistence-safe-20261209]
+    branches: [main]
   workflow_dispatch:
     inputs:
       run_full_validation:
