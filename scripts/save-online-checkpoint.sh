@@ -155,18 +155,25 @@ if [[ -n "${DEVBOX_ONLINE_PUBLISH_SCRIPT:-}" ]]; then
 else
   # Separate branch and Release per session, never replacing the last full
   # Docker image generation on the project's authoritative state branch.
-  DEVBOX_STATE_BRANCH="$online_branch" \
-  DEVBOX_STATE_RELEASE_TAG="${base_tag}-online-${run_id}" \
+  # ONLY the existing project branch is written in Git. Incremental
+  # snapshots live as versioned Release generations and never overwrite the
+  # last known-good complete snapshot pointer.
+  online_tag="${base_tag}-online-${run_id}"
+  DEVBOX_STATE_BRANCH="$base_branch" \
+  DEVBOX_STATE_RELEASE_TAG="$online_tag" \
   DEVBOX_STATE_BACKEND=release \
-  DEVBOX_STATE_COMMIT_RELEASE_POINTER=1 \
+  DEVBOX_STATE_COMMIT_RELEASE_POINTER=0 \
   DEVBOX_FULL_DOCKER_STATE=0 \
   PERSIST_ROOT="$payload" \
   PERSIST_LOCK_FILE="$control/publish.lock" \
     bash "$SCRIPT_DIR/save-git-state.sh"
-  # A checkpoint is not complete until the primary project's branch records
-  # exactly which immutable Release chain now contains this generation.
+  # This is only a metadata read. No snapshot chunks are fetched.
+  generation="$(python3 "$SCRIPT_DIR/release_store.py" generation "$online_tag" "$payload")"
+  [[ "$generation" =~ ^[0-9a-f]{32}$ ]] || {
+    echo 'New remote generation not verified; refusing Git commit' >&2; exit 1;
+  }
   bash "$SCRIPT_DIR/commit-online-checkpoint.sh" \
-    "$seq" "$run_id" "$online_branch" "${base_tag}-online-${run_id}"
+    "$seq" "$run_id" "$online_branch" "$online_tag" "$generation"
 fi
 
 # Atomic local incremental inventory promotion only after remote success.
