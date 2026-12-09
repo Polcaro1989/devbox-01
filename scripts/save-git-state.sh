@@ -89,7 +89,11 @@ docker_started=$SECONDS
 full_docker_state="${DEVBOX_FULL_DOCKER_STATE:-auto}"
 if [[ ( "$full_docker_state" == "1" || ( "$full_docker_state" == "auto" && "$PERSIST_ROOT" == "/home/runner" ) ) ]] && command -v docker >/dev/null 2>&1; then
   mkdir -p "$PERSIST_ROOT/.devbox-system-state/docker-engine"
-  bash "$SCRIPT_DIR/docker-engine-state.sh" save "$PERSIST_ROOT/.devbox-system-state/docker-engine"
+  docker_capture_mode=save
+  if [[ "${DEVBOX_DOCKER_HOT_SNAPSHOT:-0}" == 1 && "${DEVBOX_FINAL_SAVE:-0}" != 1 ]]; then
+    docker_capture_mode=hot-save
+  fi
+  bash "$SCRIPT_DIR/docker-engine-state.sh" "$docker_capture_mode" "$PERSIST_ROOT/.devbox-system-state/docker-engine"
 elif [[ -e "$PERSIST_ROOT/.config/devbox/docker-projects.tsv" || -e "$PERSIST_ROOT/.devbox-docker-state" ]]; then
   # Backward-compatible synthetic/legacy tests only. Real Actions runners use the full engine snapshot above.
   python3 "$SCRIPT_DIR/docker-project-state.py" save "$PERSIST_ROOT"
