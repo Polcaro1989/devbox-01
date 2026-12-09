@@ -1,147 +1,70 @@
 name: Actions Server
 
+# QA ONLY: terminal receiver. No client data, SSH, Tailscale, or recursive restart.
 on:
   workflow_dispatch:
     inputs:
       devbox_name:
-        description: Logical devbox identity and MagicDNS hostname
         required: true
-        default: devbox-01
         type: string
       state_branch:
-        description: Dedicated persistent-state branch for this devbox/profile
         required: true
-        default: container_wordpress_2027
         type: string
 
 permissions:
   contents: read
-  actions: write
-
-concurrency:
-  group: actions-server-v2-${{ github.repository }}-${{ inputs.devbox_name || 'devbox-01' }}-${{ inputs.state_branch || 'container_wordpress_2027' }}
-  cancel-in-progress: false
 
 jobs:
-  server:
-    if: ${{ github.actor == 'Polcaro1989' || github.actor == 'github-actions[bot]' }}
+  verify-fresh-docker-restoration:
+    if: ${{ github.repository == 'Polcaro1989/devbox-01' && github.ref == 'refs/heads/qa/fast-docker-e2e-20261209' && inputs.devbox_name == 'qa-fast-five-sec-docker-20261209' && startsWith(inputs.state_branch, 'qa-fast-five-sec-docker-state-') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 355
+    timeout-minutes: 75
     env:
-      SSH_PASSWORD: ${{ secrets.DESKTOP_PASSWORD }}
-      DEVBOX_SSH_PUBLIC_KEY: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPcgaCzOp2KM/GpQJsc28CATlaVG9XxeRnxvqI1IQDm/ devbox-actions-windows'
-      TAILSCALE_AUTHKEY: ${{ secrets.TAILSCALE_AUTHKEY }}
-      TAILSCALE_VERSION: '1.104.5'
-      DEVBOX_NAME: ${{ inputs.devbox_name || 'devbox-01' }}
-      DEVBOX_IDENTITY_ROOT: /home/runner/.devbox-identities/${{ inputs.devbox_name || 'devbox-01' }}
       DEVBOX_STATE_REPO: ${{ github.repository }}-storage
       DEVBOX_STATE_TOKEN: ${{ secrets.DEVBOX_STATE_TOKEN }}
-      DEVBOX_GIT_TOKEN: ${{ secrets.DEVBOX_GIT_TOKEN }}
-      DEVBOX_STATE_PASSWORD: ${{ secrets.DEVBOX_STATE_PASSWORD }}
-      DEVBOX_STATE_BRANCH: ${{ inputs.state_branch || 'container_wordpress_2027' }}
+      DEVBOX_STATE_PASSWORD: qa-e2e-five-second-docker-only-not-client-data
       DEVBOX_STATE_BACKEND: release
+      DEVBOX_STATE_BRANCH: ${{ inputs.state_branch }}
+      DEVBOX_STATE_RELEASE_TAG: ${{ inputs.state_branch }}
       DEVBOX_STATE_COMMIT_RELEASE_POINTER: '1'
-      DEVBOX_STATE_RELEASE_TAG: devbox-state-${{ inputs.devbox_name || 'devbox-01' }}-${{ inputs.state_branch || 'container_wordpress_2027' }}
-      DEVBOX_CHECKPOINT_ENABLED: '1'
-      DEVBOX_CHECKPOINT_INTERVAL_SECONDS: '3600'
-      DEVBOX_CHECKPOINT_TIMEOUT_SECONDS: '1200'
-      DEVBOX_CHECKPOINT_SCRIPT: scripts/save-git-state.sh
-      DEVBOX_SESSION_SECONDS: '19800'
-
+      DEVBOX_FULL_DOCKER_STATE: '1'
+      DEVBOX_DOCKER_SERVICE_CONTROL: '1'
+      PERSIST_ROOT: /tmp/qa-fast-docker-restored
     steps:
-      - name: Checkout
+      - name: Checkout QA branch
         uses: actions/checkout@v5
         with:
           persist-credentials: false
-
-      - name: Record job start time
-        run: echo "DEVBOX_SESSION_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
-
-      - name: Validate access and persistence secrets
-        shell: bash
-        run: |
-          test -n "${SSH_PASSWORD:-}" || { echo '::error::DESKTOP_PASSWORD is required.'; exit 1; }
-          (( ${#SSH_PASSWORD} >= 16 )) || { echo '::error::DESKTOP_PASSWORD must contain at least 16 characters.'; exit 1; }
-          test -n "${TAILSCALE_AUTHKEY:-}" || { echo '::error::TAILSCALE_AUTHKEY is required.'; exit 1; }
-          test -n "${DEVBOX_STATE_TOKEN:-}" || { echo '::error::DEVBOX_STATE_TOKEN is required.'; exit 1; }
-          test -n "${DEVBOX_GIT_TOKEN:-}" || { echo '::error::DEVBOX_GIT_TOKEN is required.'; exit 1; }
-          test -n "${DEVBOX_STATE_PASSWORD:-}" || { echo '::error::DEVBOX_STATE_PASSWORD is required.'; exit 1; }
-          (( ${#DEVBOX_STATE_PASSWORD} >= 24 )) || { echo '::error::DEVBOX_STATE_PASSWORD must contain at least 24 characters.'; exit 1; }
-          [[ "$DEVBOX_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,62}$ ]] || { echo '::error::Invalid DEVBOX_NAME.'; exit 1; }
-          git check-ref-format --branch "$DEVBOX_STATE_BRANCH" >/dev/null || { echo '::error::Invalid DEVBOX_STATE_BRANCH.'; exit 1; }
-          echo "::add-mask::$SSH_PASSWORD"
-          echo "::add-mask::$TAILSCALE_AUTHKEY"
-          echo "::add-mask::$DEVBOX_STATE_TOKEN"
-          echo "::add-mask::$DEVBOX_GIT_TOKEN"
-          echo "::add-mask::$DEVBOX_STATE_PASSWORD"
-
-      - name: Reclaim runner disk space
-        run: bash scripts/cleanup-runner.sh
-
-      - name: Install minimal host dependencies
+      - name: Install snapshot dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends git zstd gnupg curl python3
-          sudo rm -rf /var/lib/apt/lists/*
-          git --version
-          docker --version
-          python3 --version
-          apt-mark showmanual | sort -u > /tmp/devbox-apt-baseline.txt
-          systemctl list-units --type=service --state=running --no-legend --no-pager | awk '{print $1}' | sort -u > /tmp/devbox-service-baseline.txt
-
-      - name: Restore persistent user state
-        run: bash scripts/restore-git-state.sh
-
-      - name: Configure Git identity and GitHub authentication
-        shell: bash
-        run: bash scripts/configure-github-git.sh
-
-      - name: Connect persistent Tailscale identity
-        run: bash scripts/connect-tailscale.sh
-
-      - name: Start SSH server
-        run: bash scripts/start-actions-server.sh
-
-      - name: Session information
+          sudo apt-get install -y --no-install-recommends zstd gnupg
+      - name: Audit immutable Git-committed remote Release in independent runner
         run: |
-          sudo install -m 0755 scripts/request-session-stop.sh /usr/local/bin/devbox-stop
-          printf '%s\n' "$GITHUB_RUN_ID" > /tmp/devbox-current-run-id
-          rm -f "/tmp/devbox-stop-requested-$GITHUB_RUN_ID" "/tmp/devbox-session-end-reason-$GITHUB_RUN_ID"
-          rm -f /tmp/devbox-stop-requested /tmp/devbox-session-end-reason
-          echo "SSH: ssh $DEVBOX_NAME"
-          echo "Tailscale IPv4: $TAILSCALE_IP"
-          echo 'Username: runner'
-          echo 'Password: use the existing DESKTOP_PASSWORD repository secret.'
-          echo "Persistent identity root: $DEVBOX_IDENTITY_ROOT"
-          echo 'Persistent state: encrypted hourly checkpoints and verified full final save at 5h30.'
-          echo 'Connect your computer to the same Tailscale network first.'
-          echo 'To stop gracefully, run: devbox-stop'
-          touch /tmp/devbox-boot.marker
-          touch /tmp/devbox-session-ready
-
-      - name: Keep session alive until graceful stop or planned deadline
-        run: bash scripts/state-session-loop.sh
-
-      - name: Quiesce persistent Tailscale identity
-        if: always()
+          set -Eeuo pipefail
+          bash scripts/restore-git-state.sh --audit
+          test ! -e "$PERSIST_ROOT"
+          echo 'PASS: independent runner verified remote encrypted snapshot before extraction'
+      - name: Restore Docker engine, running container, named volume and client-like files
         run: |
-          if [[ -f /tmp/devbox-session-ready ]]; then
-            bash scripts/stop-tailscale.sh
-          else
-            echo 'Session never became ready; no persistent Tailscale state will be published.'
-          fi
-
-      - name: Final persistent state save
-        if: always()
+          set -Eeuo pipefail
+          bash scripts/restore-git-state.sh
+          test "$(cat "$PERSIST_ROOT/site/site-state.txt")" = 'qa-final-after-five-second-deadline'
+          test "$(cat "$PERSIST_ROOT/site/site-origin.txt")" = 'qa-five-sec-docker'
+          (cd "$PERSIST_ROOT/site" && sha256sum -c site-hash.sha256)
+          test "$(docker inspect -f '{{.State.Running}}' qa-five-sec-docker-container)" = true
+          test "$(docker exec qa-five-sec-docker-container cat /data/persisted.txt)" = qa-volume-final-five-sec
+          echo 'PASS: 5-second deadline -> full Docker save -> restart -> new runner restored actual container and volume'
+      - name: Verify exactly one real final commit in isolated project state branch
         run: |
-          if [[ -f /tmp/devbox-session-ready ]]; then
-            DEVBOX_FINAL_SAVE=1 bash scripts/save-git-state.sh
-          else
-            echo 'Session never became ready; refusing to overwrite the previous persistent state.'
-          fi
-
-      - name: Restart automatically after planned deadline
-        if: ${{ success() }}
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: bash scripts/restart-actions-server.sh
+          set -Eeuo pipefail
+          source scripts/state-common.sh
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          state_prepare_git_auth "$tmp"
+          git -C "$tmp" init -q repo
+          git -C "$tmp/repo" remote add origin "$(state_remote_url)"
+          git -C "$tmp/repo" fetch -q --depth=2 --filter=blob:none origin "refs/heads/$DEVBOX_STATE_BRANCH"
+          test "$(git -C "$tmp/repo" rev-list --count FETCH_HEAD)" = 1
+          git -C "$tmp/repo" show FETCH_HEAD:release-pointer.txt | grep -q "^release_tag=$DEVBOX_STATE_RELEASE_TAG$"
+          echo 'PASS: exactly one SHA-verified Git commit points to remote Docker Release generation'
