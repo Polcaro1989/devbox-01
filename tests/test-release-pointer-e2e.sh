@@ -33,10 +33,18 @@ if cmd=='publish':
     new=base/'tmp-pointer'; new.write_text(generation); os.replace(new,pointer)
     print(generation)
 elif cmd=='fetch':
+    if os.environ.get('QA_FAIL_ON_PREFLIGHT_FETCH')=='1':
+        raise RuntimeError('Full snapshot fetch forbidden during unchanged-save probe')
     generation=generation_arg or (pointer.read_text() if pointer.is_file() else '')
     if not generation:sys.exit(2)
     for p in (base/'generations'/generation).iterdir():
         shutil.copy2(p,pathlib.Path(directory)/p.name)
+elif cmd=='digest':
+    generation=pointer.read_text() if pointer.is_file() else ''
+    if not generation:sys.exit(2)
+    raw=(base/'generations'/generation/'content.sha256').read_text()
+    assert raw.endswith('  snapshot.tar.zst\\n')
+    print(raw.split()[0])
 else:
     raise ValueError('unknown operation')
 PY
@@ -72,6 +80,15 @@ bash "$tmp/scripts/save-git-state.sh"
 PERSIST_ROOT="$tmp/latest" bash "$tmp/scripts/restore-git-state.sh"
 [[ "$(cat "$tmp/latest/marker.txt")" == 'hour-2' ]] || fail 'latest restore'
 echo 'PASS: two Release-backed commits, latest data restored'
+
+# PR #11: unchanged save must never fetch the full remote payload. A tiny
+# manifest-only request is allowed, and zero extra Git commits is required.
+export QA_FAIL_ON_PREFLIGHT_FETCH=1
+bash "$tmp/scripts/save-git-state.sh"
+unset QA_FAIL_ON_PREFLIGHT_FETCH
+[[ "$(git --git-dir="$tmp/recovery.git" rev-list --count refs/heads/qa-pointer-project)" == 2 ]] ||
+    fail 'Unchanged release state created an unwanted third commit'
+echo 'PASS: PR #11 regression: no full Release snapshot re-download on digest check'
 
 git --git-dir="$tmp/recovery.git" update-ref refs/heads/qa-pointer-older "$first"
 DEVBOX_STATE_BRANCH=qa-pointer-older PERSIST_ROOT="$tmp/older" bash "$tmp/scripts/restore-git-state.sh"
