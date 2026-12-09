@@ -4,8 +4,8 @@ set -Eeuo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_REF_NAME:-}" == qa/non-disruptive-hourly-20261209 ]] || exit 2
 [[ "${DEVBOX_STATE_REPO:-}" == Polcaro1989/devbox-01-storage && -n "${DEVBOX_STATE_TOKEN:-}" ]] || exit 2
 [[ "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ ]] || exit 2
-export DEVBOX_STATE_BRANCH="qa-online-project-${GITHUB_RUN_ID}"
-export DEVBOX_STATE_RELEASE_TAG="qa-online-snapshot-${GITHUB_RUN_ID}"
+export DEVBOX_STATE_BRANCH=container_wordpress_2027
+export DEVBOX_STATE_RELEASE_TAG=devbox-state-devbox-01-container_wordpress_2027
 export DEVBOX_STATE_PASSWORD='qa-hot-only-do-not-use-for-client'
 export DEVBOX_FULL_DOCKER_STATE=0
 export PERSIST_ROOT="/tmp/qa-hot-root-${GITHUB_RUN_ID}"
@@ -13,12 +13,10 @@ export PERSIST_LOCK_FILE="/tmp/qa-hot-lock-${GITHUB_RUN_ID}"
 mkdir -p "$PERSIST_ROOT/project"
 echo 'first-version' > "$PERSIST_ROOT/project/marker.txt"
 head -c 524288 /dev/urandom > "$PERSIST_ROOT/project/unchanged-data.bin"
-# Establish the same full-backup pointer expected in a real project branch.
-# The synthetic initial checkpoint contains no Docker engine and does not
-# stop any real service. Subsequent online checkpoints MUST append to it.
+# Scope strictly to the existing WordPress storage branch. Its last complete
+# legacy snapshot is immutable; only the small online-index is appended.
 export DEVBOX_STATE_BACKEND=release
-export DEVBOX_STATE_COMMIT_RELEASE_POINTER=1
-bash scripts/save-git-state.sh
+export DEVBOX_STATE_COMMIT_RELEASE_POINTER=0
 mysql_container="qa-hot-mysql-${GITHUB_RUN_ID}"
 web_container="qa-hot-site-${GITHUB_RUN_ID}"
 web_volume="qa_hot_site_${GITHUB_RUN_ID}"
