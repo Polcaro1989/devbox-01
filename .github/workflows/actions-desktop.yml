@@ -1,6 +1,6 @@
 name: Actions Server
 
-# QA ONLY: terminal receiver. Does not start a persistent client machine.
+# QA ONLY: final receiver after actual 5h30 deadline. No recursive restart.
 on:
   workflow_dispatch:
     inputs:
@@ -16,19 +16,19 @@ permissions:
 
 jobs:
   verify-restored-next-runner:
-    if: ${{ github.repository == 'Polcaro1989/devbox-01' && github.ref == 'refs/heads/qa/e2e-5sec-20261209' && inputs.devbox_name == 'qa-five-seconds-20261209' && inputs.state_branch == 'qa-e2e-5sec-state-20261209' }}
+    if: ${{ github.repository == 'Polcaro1989/devbox-01' && github.ref == 'refs/heads/qa/e2e-5h30-20261209' && inputs.devbox_name == 'qa-five-hours-thirty-20261209' && inputs.state_branch == 'qa-e2e-5h30-state-20261209' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
       DEVBOX_STATE_REPO: ${{ github.repository }}-storage
       DEVBOX_STATE_TOKEN: ${{ secrets.DEVBOX_STATE_TOKEN }}
-      DEVBOX_STATE_PASSWORD: qa-synthetic-lifecycle-five-seconds-only-not-customer
+      DEVBOX_STATE_PASSWORD: qa-synthetic-lifecycle-five-hours-thirty-only-not-customer
       DEVBOX_STATE_BACKEND: auto
       DEVBOX_STATE_BRANCH: ${{ inputs.state_branch }}
-      DEVBOX_STATE_RELEASE_TAG: qa-lifecycle-5sec-20261209
+      DEVBOX_STATE_RELEASE_TAG: qa-lifecycle-5h30-20261209
       DEVBOX_STATE_COMMIT_RELEASE_POINTER: '1'
       DEVBOX_FULL_DOCKER_STATE: '0'
-      PERSIST_ROOT: /tmp/qa-recovered-five
+      PERSIST_ROOT: /tmp/qa-recovered-long
     steps:
       - name: Checkout QA-only scripts
         uses: actions/checkout@v5
@@ -47,8 +47,27 @@ jobs:
         run: |
           set -Eeuo pipefail
           bash scripts/restore-git-state.sh
-          test "$(cat "$PERSIST_ROOT/site/site-state.txt")" = qa-final-five-seconds
+          test "$(cat "$PERSIST_ROOT/site/site-state.txt")" = qa-final-five-hours-thirty
           test "$(cat "$PERSIST_ROOT/site/site-origin.txt")" = qa-lifecycle
           test -s "$PERSIST_ROOT/site/site-hash.sha256"
           (cd "$PERSIST_ROOT/site" && sha256sum -c site-hash.sha256)
-          echo 'PASS: 5s deadline -> encrypted commit/push -> real GitHub dispatch -> independent fresh runner -> verified restore'
+          test "$(cat "$PERSIST_ROOT/site/checkpoint-count.txt")" = 5
+          echo 'PASS: real 5h30 final state and five hourly marker updates survived on new runner'
+      - name: Verify six distinct REAL checkpoint commits in remote branch
+        run: |
+          set -Eeuo pipefail
+          export GIT_TERMINAL_PROMPT=0
+          git init -q /tmp/qa-long-history
+          git -C /tmp/qa-long-history remote add origin "https://github.com/$DEVBOX_STATE_REPO.git"
+          mkdir -m 700 /tmp/qa-long-token
+          cat > /tmp/qa-long-token/askpass <<'PASS'
+          #!/usr/bin/env bash
+          case "$1" in *Username*) echo x-access-token;; *Password*) echo "$DEVBOX_STATE_TOKEN";; esac
+          PASS
+          chmod 700 /tmp/qa-long-token/askpass
+          export GIT_ASKPASS=/tmp/qa-long-token/askpass
+          git -C /tmp/qa-long-history fetch -q --depth=10 --filter=blob:none origin "refs/heads/$DEVBOX_STATE_BRANCH"
+          count="$(git -C /tmp/qa-long-history rev-list --count FETCH_HEAD)"
+          test "$count" = 6
+          echo 'PASS: all five hourly checkpoints and final commit remain reachable in real storage branch'
+
