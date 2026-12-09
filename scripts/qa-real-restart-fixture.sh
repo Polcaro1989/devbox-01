@@ -36,8 +36,10 @@ conn.commit()
 assert conn.execute("PRAGMA integrity_check").fetchone()==("ok",)
 conn.close()
 '
-    docker run -d --name "$container" -v "$volume:/data" \
-      python:3.13-alpine python -c 'import time; time.sleep(18000)' >/dev/null
+    # --init forwards termination signals; the application also explicitly
+    # commits to graceful SIGTERM to prevent Docker SIGKILL/exit 137.
+    docker run -d --init --name "$container" -v "$volume:/data" \
+      python:3.13-alpine python -c 'import signal,sys,time; signal.signal(signal.SIGTERM,lambda *_:sys.exit(0)); time.sleep(18000)' >/dev/null
     test "$(docker inspect --format '{{.State.Running}}' "$container")" == true
     printf '%s\n%s\n%s\n' "$name" "$branch" "$volume" > "$marker"
     echo 'PASS: real SQLite transaction and running Docker container seeded in dedicated QA state.'
