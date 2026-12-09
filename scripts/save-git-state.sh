@@ -151,21 +151,53 @@ if (( use_release == 0 )) && (( encrypted_size > MAX_BYTES )); then
   fi
 fi
 
-# Skip redundant upload if plaintext content hash matches existing remote state.
+# PR #11: compare only lightweight digests. Never fetch multi-GB chunks
+# merely to determine whether the plaintext snapshot changed.
 if (( use_release == 1 )) && state_has_gh_api; then
-  probe_dir="$work_dir/probe-rel"
-  mkdir -p "$probe_dir"
-  if state_fetch_release_to_dir "$probe_dir"; then
-    if [[ -f "$probe_dir/content.sha256" ]]; then
-      current_content_hash="$(awk 'NR==1 {print $1}' "$probe_dir/content.sha256" || true)"
-      if [[ -n "$current_content_hash" && "$current_content_hash" == "$content_hash" ]]; then
+  current_content_hash=''
+  if [[ "${DEVBOX_STATE_COMMIT_RELEASE_POINTER:-0}" == 1 ]]; then
+    # Git is authoritative. A Release upload may have succeeded while Git
+    # push failed; do NOT skip before checking the committed Git pointer.
+    probe_repo="$work_dir/probe-pointer"
+    git -C "$work_dir" init -q probe-pointer
+    git -C "$probe_repo" remote add origin "$remote_url"
+    if state_probe_branch "$probe_repo"; then
+      phase_started=$SECONDS
+      pointer_content_hash="$(state_git_read_content_hash "$probe_repo")"
+      echo "METRIC: Git pointer digest lookup seconds=$((SECONDS - phase_started))"
+      if [[ "$pointer_content_hash" == "$content_hash" ]]; then
+        if current_content_hash="$(state_release_content_hash)"; then
+          [[ "$current_content_hash" =~ ^[0-9a-f]{64}$ ]] || {
+            echo 'Invalid Release digest response.' >&2; exit 1;
+          }
+          if [[ "$current_content_hash" == "$content_hash" ]]; then
+            echo 'Persistent state is unchanged; existing Git pointer and verified Release kept.'
+            exit 0
+          fi
+        else
+          status=$?
+          [[ "$status" == 2 ]] || exit "$status"
+        fi
+      fi
+    else
+      status=$?
+      [[ "$status" == 2 ]] || exit "$status"
+    fi
+  else
+    phase_started=$SECONDS
+    if current_content_hash="$(state_release_content_hash)"; then
+      echo "METRIC: Release manifest-only digest lookup seconds=$((SECONDS - phase_started))"
+      [[ "$current_content_hash" =~ ^[0-9a-f]{64}$ ]] || {
+        echo 'Invalid Release digest response.' >&2; exit 1;
+      }
+      if [[ "$current_content_hash" == "$content_hash" ]]; then
         echo 'Persistent state is unchanged; existing GitHub Release snapshot kept.'
         exit 0
       fi
+    else
+      status=$?
+      [[ "$status" == 2 ]] || exit "$status"
     fi
-  else
-    status=$?
-    [[ "$status" == 2 ]] || exit "$status"
   fi
 else
   probe_repo="$work_dir/probe"
@@ -206,9 +238,32 @@ chunks=$chunk_count
 EOF
 
 if (( use_release == 1 )); then
-  state_publish_release_from_dir "$publish_dir"
+  committed_generation="$(state_publish_release_from_dir "$publish_dir" | tail -n 1)"
   echo "Persistent state saved successfully to GitHub Release ($STATE_RELEASE_TAG): $encrypted_size encrypted bytes in $chunk_count chunk(s)."
-else
+  if [[ "${DEVBOX_STATE_COMMIT_RELEASE_POINTER:-0}" != 1 ]]; then
+    exit 0
+  fi
+  [[ "$committed_generation" =~ ^[0-9a-f]{32}$ ]] || {
+    echo 'Release did not confirm an immutable generation ID; refusing Git pointer publication.' >&2
+    exit 1
+  }
+  # The Git branch now tracks only small immutable Release pointers. Large
+  # Docker snapshots remain in verified Release assets, not in Git history.
+  pointer_dir="$work_dir/release-pointer"
+  mkdir -p "$pointer_dir"
+  cat > "$pointer_dir/release-pointer.txt" <<EOF
+format=devbox-release-pointer-v1
+release_tag=$STATE_RELEASE_TAG
+generation=$committed_generation
+content_sha256=$content_hash
+EOF
+  publish_dir="$pointer_dir"
+fi
+
+if [[ "${DEVBOX_STATE_COMMIT_RELEASE_POINTER:-0}" == 1 && "$STATE_BACKEND" == release ]]; then
+  echo 'Explicit Release backend does not publish a Git pointer.' >&2
+fi
+
   publish_repo="$work_dir/publish-repo"
   mkdir -p "$publish_repo"
   git -C "$publish_repo" init -q
@@ -221,15 +276,36 @@ else
   phase_started=$SECONDS
   git -C "$publish_repo" add -A
   echo "METRIC: git add seconds=$((SECONDS - phase_started))"
-  phase_started=$SECONDS
-  git -C "$publish_repo" commit -q -m "devbox state $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  echo "METRIC: git commit seconds=$((SECONDS - phase_started))"
   git -C "$publish_repo" remote add origin "$remote_url"
 
-  # The remote ref changes only here, after the new state has been fully verified.
+  # Preserve every verified state generation in the same project's Git branch.
+  # Fetch commit/tree metadata only; avoid downloading previous large payloads.
+  parent_commit=''
+  if state_probe_branch "$publish_repo"; then
+    git -C "$publish_repo" fetch -q --no-tags --depth=1 --filter=blob:none \
+      origin "refs/heads/$STATE_BRANCH"
+    parent_commit="$(git -C "$publish_repo" rev-parse FETCH_HEAD)"
+  else
+    probe_status=$?
+    [[ "$probe_status" -eq 2 ]] || exit "$probe_status"
+  fi
+
   phase_started=$SECONDS
-  git -C "$publish_repo" push -q --force origin "HEAD:refs/heads/$STATE_BRANCH"
+  tree_id="$(git -C "$publish_repo" write-tree)"
+  if [[ -n "$parent_commit" ]]; then
+    new_commit="$(printf 'devbox state %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" |
+      git -C "$publish_repo" commit-tree "$tree_id" -p "$parent_commit")"
+  else
+    new_commit="$(printf 'devbox state %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" |
+      git -C "$publish_repo" commit-tree "$tree_id")"
+  fi
+  git -C "$publish_repo" update-ref "refs/heads/$STATE_BRANCH" "$new_commit"
+  echo "METRIC: git commit seconds=$((SECONDS - phase_started))"
+
+  # Never force-push. A concurrent writer's new commit must be rejected rather
+  # than overwritten; the previous snapshot stays reachable.
+  phase_started=$SECONDS
+  git -C "$publish_repo" push -q origin "refs/heads/$STATE_BRANCH:refs/heads/$STATE_BRANCH"
   echo "METRIC: git push seconds=$((SECONDS - phase_started)) bytes=$encrypted_size"
 
-  echo "Persistent state saved successfully to Git branch ($STATE_BRANCH): $encrypted_size encrypted bytes in $chunk_count chunk(s)."
-fi
+  echo "Persistent state saved successfully to Git branch ($STATE_BRANCH): verified generation in commit $new_commit."
