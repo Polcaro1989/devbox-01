@@ -1,0 +1,39 @@
+name: qa-release-pointer
+
+on:
+  push:
+    branches:
+      - qa/release-pointer-20261209
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qa-release-pointer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  release-pointer:
+    if: github.ref == 'refs/heads/qa/release-pointer-20261209'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout QA only
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install encryption dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends zstd gnupg
+      - name: Syntax and lint checks
+        run: |
+          for f in scripts/*.sh tests/*.sh; do bash -n "$f"; done
+          python3 -m py_compile scripts/release_store.py
+      - name: Versioned Release-backed Git pointer ATDD
+        run: bash tests/test-release-pointer-e2e.sh
+      - name: Existing Release rollback regression suite
+        run: bash tests/test-release-backend-integration.sh
+      - name: Existing Git integrity and revision history regression suite
+        run: bash tests/test-git-state.sh
