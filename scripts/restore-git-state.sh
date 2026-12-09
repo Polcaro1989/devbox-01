@@ -33,6 +33,7 @@ mkdir -p "$payload_dir"
 snapshot_commit="release:$STATE_RELEASE_TAG"
 
 loaded_from_release=0
+snapshot_is_incremental=0
 pointer_content_hash=''
 
 # Prefer the immutable generation recorded in the selected project's Git
@@ -51,7 +52,9 @@ if [[ "$STATE_BACKEND" == "git" || "${DEVBOX_STATE_COMMIT_RELEASE_POINTER:-0}" =
       pointer_tag="$(sed -n '2s/^release_tag=//p' "$pointer_file")"
       pointer_generation="$(sed -n '3s/^generation=//p' "$pointer_file")"
       pointer_content_hash="$(sed -n '4s/^content_sha256=//p' "$pointer_file")"
-      if [[ "$pointer_format" != 'format=devbox-release-pointer-v1' ||
+      if [[ "$pointer_format" != 'format=devbox-release-pointer-v1' &&
+            "$pointer_format" != 'format=devbox-chunk-pointer-v1' ||
+
             "$pointer_tag" != "$STATE_RELEASE_TAG" ||
             ! "$pointer_generation" =~ ^[0-9a-f]{32}$ ||
             ! "$pointer_content_hash" =~ ^[0-9a-f]{64}$ ||
@@ -63,7 +66,12 @@ if [[ "$STATE_BACKEND" == "git" || "${DEVBOX_STATE_COMMIT_RELEASE_POINTER:-0}" =
         echo 'Release pointer requires authorized remote asset access.' >&2
         exit 1
       }
-      state_fetch_release_to_dir "$payload_dir" "$pointer_generation"
+      if [[ "$pointer_format" == 'format=devbox-chunk-pointer-v1' ]]; then
+        state_fetch_incremental_to_dir "$payload_dir" "$pointer_generation"
+        snapshot_is_incremental=1
+      else
+        state_fetch_release_to_dir "$payload_dir" "$pointer_generation"
+      fi
       loaded_from_release=1
       snapshot_commit="git-pointer:$(git -C "$pointer_repo" rev-parse FETCH_HEAD)"
     fi
@@ -118,7 +126,15 @@ if (( loaded_from_release == 0 )); then
   snapshot_commit="$(git -C "$repo_dir" rev-parse HEAD)"
 fi
 
-[[ -f "$payload_dir/manifest.sha256" && -f "$payload_dir/content.sha256" ]] || { echo 'Persistent state manifest is missing.' >&2; exit 1; }
+if (( snapshot_is_incremental )); then
+  [[ -f "$payload_dir/snapshot.tar" && -f "$payload_dir/content.sha256" ]] || {
+    echo 'Incomplete incremental archive reconstruction.' >&2; exit 1;
+  }
+else
+  [[ -f "$payload_dir/manifest.sha256" && -f "$payload_dir/content.sha256" ]] || {
+    echo 'Persistent state manifest is missing.' >&2; exit 1;
+  }
+fi
 if [[ -n "$pointer_content_hash" ]]; then
   actual_pointer_content="$(awk 'NR==1 {print $1}' "$payload_dir/content.sha256")"
   [[ "$actual_pointer_content" == "$pointer_content_hash" ]] || {
@@ -126,13 +142,26 @@ if [[ -n "$pointer_content_hash" ]]; then
     exit 1
   }
 fi
-compgen -G "$payload_dir/state.part-*" >/dev/null || { echo 'Persistent state chunks are missing.' >&2; exit 1; }
+if (( snapshot_is_incremental == 0 )); then
+  compgen -G "$payload_dir/state.part-*" >/dev/null || { echo 'Persistent state chunks are missing.' >&2; exit 1; }
+fi
 
 encrypted="$work_dir/snapshot.tar.zst.gpg"
 archive="$work_dir/snapshot.tar.zst"
 passfile="$work_dir/passphrase"
 
-cat "$payload_dir"/state.part-* > "$encrypted"
+if (( snapshot_is_incremental )); then
+  archive="$payload_dir/snapshot.tar"
+  archive_options=()
+  archive_bytes="$(stat -c %s "$archive")"
+  actual_sha="$(sha256sum "$archive" | awk '{print $1}')"
+  [[ "$actual_sha" == "$pointer_content_hash" ]] || {
+    echo 'Incremental archive Git pointer integrity mismatch.' >&2; exit 1;
+  }
+  echo 'PASS: immutable incremental content blocks reconstructed and verified.'
+else
+  archive_options=(--zstd)
+  cat "$payload_dir"/state.part-* > "$encrypted"
 verify_digest() {
   local manifest="$1" file="$2" expected name actual
   read -r expected name < "$manifest"
@@ -150,9 +179,11 @@ gpg --batch --yes --pinentry-mode loopback \
   --decrypt "$encrypted" >/dev/null 2>&1
 verify_digest "$payload_dir/content.sha256" "$archive" || { echo "Decrypted archive SHA-256 verification failed." >&2; exit 1; }
 echo "PASS: decrypted archive SHA-256 verified"
+  archive_bytes="$(stat -c %s "$encrypted")"
+fi
 
 # Reject absolute paths and parent traversal before extraction.
-if tar --zstd -tf "$archive" | awk '
+if tar "${archive_options[@]}" -tf "$archive" | awk '
   /^\// { bad=1 }
   /(^|\/)\.\.(\/|$)/ { bad=1 }
   END { exit bad ? 1 : 0 }
@@ -167,19 +198,19 @@ if (( AUDIT_ONLY )); then
   # Never extract into the real home, execute snapshot contents, or publish files.
   audit_root="$work_dir/audit"
   mkdir -m 700 "$audit_root"
-  if ! tar --zstd -xpf "$archive" -C "$audit_root" >/dev/null 2>&1; then
+  if ! tar "${archive_options[@]}" -xpf "$archive" -C "$audit_root" >/dev/null 2>&1; then
     echo "Audit failed: isolated extraction failed." >&2; exit 1
   fi
-  if ! tar --zstd --compare -f "$archive" -C "$audit_root" >/dev/null 2>&1; then
+  if ! tar "${archive_options[@]}" --compare -f "$archive" -C "$audit_root" >/dev/null 2>&1; then
     echo "Audit failed: extracted archive member differs." >&2; exit 1
   fi
-  entries="$(tar --zstd --quoting-style=escape -tf "$archive" | wc -l)"
-  printf "PASS: isolated archive comparison; entries=%s; encrypted_bytes=%s; snapshot_commit=%s\n" "$entries" "$(( $(stat -c %s "$encrypted") ))" "$snapshot_commit"
+  entries="$(tar "${archive_options[@]}" --quoting-style=escape -tf "$archive" | wc -l)"
+  printf "PASS: isolated archive comparison; entries=%s; encrypted_bytes=%s; snapshot_commit=%s\n" "$entries" "$archive_bytes" "$snapshot_commit"
   exit 0
 fi
 
 mkdir -p "$PERSIST_ROOT"
-tar --zstd -xpf "$archive" -C "$PERSIST_ROOT"
+tar "${archive_options[@]}" -xpf "$archive" -C "$PERSIST_ROOT"
 
 if [[ "$PERSIST_ROOT" == "/home/runner" ]]; then
   chmod u+rwx /home/runner
