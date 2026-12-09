@@ -364,6 +364,10 @@ if grep -Fq 'DEVBOX_FINAL_SAVE=1' "$STATE_LOOP"; then
   fail 'session loop must not publish the final snapshot twice'
 fi
 require_literal "$WORKFLOW" 'DEVBOX_SESSION_STARTED_AT='
+ready_clock_line=$(grep -nF 'echo "DEVBOX_SESSION_STARTED_AT=$(date +%s)"' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
+if [[ -z "$ready_clock_line" ]] || ! (( server_line < ready_clock_line && ready_clock_line < loop_line )); then
+  fail 'session duration must start only after SSH server is available'
+fi
 require_literal "$WORKFLOW" 'Final persistent state save'
 RESTART=scripts/restart-actions-server.sh
 for text in 'deadline' 'actions/workflows/' 'dispatches' 'GITHUB_TOKEN' 'GITHUB_REPOSITORY' 'GITHUB_REF_NAME' '"devbox_name"' '"state_branch"'; do
