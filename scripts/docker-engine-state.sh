@@ -97,6 +97,16 @@ case "$mode" in
     forced_file="$state_dir/forced-containers.txt"
     : > "$running_file"
     : > "$forced_file"
+    # A failed final checkpoint must restore service availability rather than
+    # leave the machine down without a committed recovery point.
+    snapshot_committed=0
+    cleanup_save() {
+      if [[ "$final_save" == 0 || "$snapshot_committed" != 1 ]]; then
+        start_engine "$docker_active" "$containerd_active" >/dev/null 2>&1 || true
+        restart_previously_running "$running_file" >/dev/null 2>&1 || true
+      fi
+    }
+    trap cleanup_save EXIT
     if [[ "$docker_active" == "1" ]] && command -v docker >/dev/null 2>&1; then
       docker ps --format '{{.Names}}' > "$running_file"
       mapfile -t running_ids < <(docker ps -q)
@@ -109,19 +119,13 @@ case "$mode" in
           fi
         done
         if [[ -s "$forced_file" ]]; then
-          echo '::warning::Some containers required forced termination before Docker checkpoint; crash recovery may run on restore:' >&2
-          sed 's/^/::warning::  - /' "$forced_file" >&2
+          echo '::error::Forced Docker termination is not an application-consistent checkpoint. Refusing publication.' >&2
+          sed 's/^/::error::  - /' "$forced_file" >&2
+          exit 1
         fi
       fi
     fi
 
-    cleanup_save() {
-      if [[ "$final_save" == 0 ]]; then
-        start_engine "$docker_active" "$containerd_active" >/dev/null 2>&1 || true
-        restart_previously_running "$running_file" >/dev/null 2>&1 || true
-      fi
-    }
-    trap cleanup_save EXIT
     stop_engine
 
     present=()
@@ -153,6 +157,7 @@ case "$mode" in
     else
       echo 'Final Docker checkpoint: engine remains stopped until runner teardown.'
     fi
+    snapshot_committed=1
     trap - EXIT
     echo 'PASS: Docker/containerd engine state saved'
     ;;
