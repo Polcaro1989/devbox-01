@@ -3,6 +3,8 @@ name: devbox-ci
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       run_full_validation:
@@ -16,7 +18,7 @@ permissions:
 
 jobs:
   build-and-verify:
-    if: ${{ github.event_name == 'push' || inputs.run_full_validation == true }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_full_validation == true }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -50,6 +52,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends zstd gnupg
           bash tests/test-git-state.sh
+          bash tests/test-fast-snapshot.sh
           bash tests/test-hourly-checkpoints.sh
           bash tests/test-hourly-git-roundtrip.sh
           bash tests/test-release-pointer-e2e.sh
@@ -87,7 +90,7 @@ jobs:
         run: bash tests/test-owned-host-persistence.sh devbox-fullstack:test
 
   server-smoke:
-    if: ${{ github.event_name == 'push' || inputs.run_full_validation == true }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_full_validation == true }}
     runs-on: ubuntu-latest
     env:
       ACTIONS_SERVER_SMOKE: 1
