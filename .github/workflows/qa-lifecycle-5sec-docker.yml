@@ -44,7 +44,7 @@ jobs:
           mkdir -p "$PERSIST_ROOT/site" "$DEVBOX_SESSION_CONTROL_DIR"
           docker pull alpine:3.23
           docker volume create qa_five_sec_docker_volume
-          docker run -d --name qa-five-sec-docker-container --mount type=volume,source=qa_five_sec_docker_volume,target=/data alpine:3.23 sh -c 'while :; do sleep 300; done'
+          docker run -d --name qa-five-sec-docker-container --mount type=volume,source=qa_five_sec_docker_volume,target=/data alpine:3.23 sleep 36000
           echo 'qa-five-sec-docker' > "$PERSIST_ROOT/site/site-origin.txt"
           echo 'before' > "$PERSIST_ROOT/site/site-state.txt"
           echo 'before' | docker exec -i qa-five-sec-docker-container sh -c 'cat > /data/persisted.txt'
@@ -62,6 +62,10 @@ jobs:
           echo 'qa-volume-final-five-sec' | docker exec -i qa-five-sec-docker-container sh -c 'cat > /data/persisted.txt'
           (cd "$PERSIST_ROOT/site" && sha256sum site-origin.txt site-state.txt > site-hash.sha256)
           DEVBOX_FINAL_SAVE=1 bash scripts/save-git-state.sh
+          test ! -s "$PERSIST_ROOT/.devbox-system-state/docker-engine/forced-containers.txt" || {
+            echo 'FAIL: QA fixture container was SIGKILLed instead of shutting down cleanly' >&2
+            exit 1
+          }
           bash scripts/restore-git-state.sh --audit
           echo 'PASS: final Docker snapshot uploaded and audited'
       - name: Real automatic restart
