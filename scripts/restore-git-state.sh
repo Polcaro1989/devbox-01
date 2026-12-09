@@ -38,7 +38,7 @@ pointer_content_hash=''
 # Prefer the immutable generation recorded in the selected project's Git
 # branch, so an interrupted next upload cannot silently change the recovery
 # point. Older branches with encrypted chunks remain backward compatible.
-if [[ "$STATE_BACKEND" != "release" ]]; then
+if [[ "$STATE_BACKEND" == "git" || "${DEVBOX_STATE_COMMIT_RELEASE_POINTER:-0}" == 1 ]]; then
   pointer_repo="$work_dir/pointer-repo"
   git -C "$work_dir" init -q pointer-repo
   git -C "$pointer_repo" remote add origin "$remote_url"
