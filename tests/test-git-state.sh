@@ -77,9 +77,9 @@ bash scripts/save-git-state.sh
 echo 'PASS: unchanged save retains exact commit'
 
 commit_count="$(git --git-dir="$bare_repo" rev-list --count refs/heads/devbox-state)"
-[[ "$commit_count" == '1' ]] || fail "state branch must have exactly one reachable commit, got $commit_count"
-if git --git-dir="$bare_repo" cat-file -p refs/heads/devbox-state | grep -q '^parent '; then
-  fail 'latest state commit must be orphaned and have no parent'
+[[ "$commit_count" == '2' ]] || fail "state branch must preserve both verified generations, got $commit_count"
+if ! git --git-dir="$bare_repo" cat-file -p refs/heads/devbox-state | grep -q '^parent '; then
+  fail 'latest state commit must link to the previous verified generation'
 fi
 
 mapfile -t state_files < <(git --git-dir="$bare_repo" ls-tree -r --name-only refs/heads/devbox-state)
@@ -176,4 +176,4 @@ git -C "$tmp/corrupt" push -q origin brunch_2027
 if bash scripts/restore-git-state.sh --audit >/dev/null 2>&1; then
   fail "audit accepted corrupted plaintext digest"
 fi
-echo 'PASS: Git-backed persistent state preserves working-tree state and keeps one reachable snapshot'
+echo 'PASS: Git-backed persistent state preserves working-tree state and recoverable Git history'
