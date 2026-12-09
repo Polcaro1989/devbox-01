@@ -84,13 +84,26 @@ jobs:
             df -h /var/lib/docker || true
             exit 1
           fi
-          for n in $(seq 1 90); do
-            if curl -sS -o "$RUNNER_TEMP/qa-wp-first.html" --max-time 3 http://127.0.0.1:18080/; then
-              if test -s "$RUNNER_TEMP/qa-wp-first.html"; then break; fi
+          # A healthy WordPress first-run image normally redirects with a
+          # zero-byte HTTP 302 body. Treat 200/301/302 as healthy instead
+          # of waiting three minutes for HTML on the redirect response.
+          web_ready=0
+          for n in $(seq 1 45); do
+            code="$(curl --silent --show-error -o "$RUNNER_TEMP/qa-wp-first.html" \
+              -w '%{http_code}' --max-time 5 http://127.0.0.1:18080/ || true)"
+            if [[ "$code" =~ ^(200|301|302)$ ]]; then
+              web_ready=1
+              echo "PASS: real WordPress HTTP response $code"
+              break
             fi
             sleep 2
           done
-          test -s "$RUNNER_TEMP/qa-wp-first.html"
+          if [[ "$web_ready" != 1 ]]; then
+            echo 'FAIL: WordPress HTTP did not become healthy'
+            docker ps -a --format 'name={{.Names}} status={{.Status}}'
+            docker logs --tail 40 qa-wp-real-site
+            exit 1
+          fi
           docker exec qa-wp-real-db sh -c \
             'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -e "CREATE TABLE wordpress.qa_persistence (id INT PRIMARY KEY, marker VARCHAR(64)); INSERT INTO wordpress.qa_persistence VALUES (1, '\''first-online-checkpoint'\'');"'
           docker exec qa-wp-real-site sh -c \
