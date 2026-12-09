@@ -11,7 +11,7 @@ permissions:
   contents: read
 concurrency:
   group: qa-online-real-storage-e2e
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   capture-online:
     if: github.repository == 'Polcaro1989/devbox-01' && github.ref == 'refs/heads/qa/non-disruptive-hourly-20261209'
