@@ -161,3 +161,18 @@ def reconstruct(manifest, directory, target, password):
     except BaseException:
         target.unlink(missing_ok=True)
         raise
+
+
+if __name__ == "__main__":
+    import sys
+    try:
+        if len(sys.argv) != 5 or sys.argv[1] != "stage":
+            raise ValueError("Usage: incremental_archive.py stage TAR STAGING_DIR EXISTING_ASSET_LIST")
+        known_file = Path(sys.argv[4])
+        known = known_file.read_text().splitlines() if known_file.exists() else ()
+        max_bytes = int(os.environ.get("DEVBOX_INCREMENTAL_CHUNK_BYTES", str(64 * 1024 * 1024)))
+        stage(sys.argv[2], sys.argv[3], os.environ["DEVBOX_STATE_PASSWORD"],
+              known=known, maximum=max_bytes)
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
+        print("Incremental snapshot failed: " + str(exc), file=sys.stderr)
+        sys.exit(1)
