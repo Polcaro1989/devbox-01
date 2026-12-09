@@ -344,6 +344,11 @@ EOF
 fi
 
 fi # incremental_mode; both transports publish one tiny immutable Git pointer
+if (( incremental_mode )); then
+  state_bytes="$(stat -c '%s' "$archive")"
+else
+  state_bytes="$encrypted_size"
+fi
 
   publish_repo="$work_dir/publish-repo"
   mkdir -p "$publish_repo"
@@ -387,7 +392,7 @@ fi # incremental_mode; both transports publish one tiny immutable Git pointer
   # than overwritten; the previous snapshot stays reachable.
   phase_started=$SECONDS
   git -C "$publish_repo" push -q origin "refs/heads/$STATE_BRANCH:refs/heads/$STATE_BRANCH"
-  echo "METRIC: git push seconds=$((SECONDS - phase_started)) bytes=$encrypted_size"
+  echo "METRIC: git push seconds=$((SECONDS - phase_started)) source_bytes=$state_bytes"
 
   echo "Persistent state saved successfully to Git branch ($STATE_BRANCH): verified generation in commit $new_commit."
   echo "METRIC: snapshot publish seconds=$((SECONDS - publish_started))"
