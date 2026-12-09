@@ -2,7 +2,11 @@ name: qa-online-real-storage-e2e
 on:
   push:
     branches: [qa/non-disruptive-hourly-20261209]
-    paths: [.github/workflows/qa-online-real-storage-e2e.yml]
+    paths:
+      - .github/workflows/qa-online-real-storage-e2e.yml
+      - scripts/save-online-checkpoint.sh
+      - tests/test-online-real-publish.sh
+      - tests/test-online-real-restore.sh
 permissions:
   contents: read
 concurrency:
