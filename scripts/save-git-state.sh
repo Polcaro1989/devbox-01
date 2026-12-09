@@ -282,10 +282,6 @@ EOF
   publish_dir="$pointer_dir"
 fi
 
-if [[ "${DEVBOX_STATE_COMMIT_RELEASE_POINTER:-0}" == 1 && "$STATE_BACKEND" == release ]]; then
-  echo 'Explicit Release backend does not publish a Git pointer.' >&2
-fi
-
   publish_repo="$work_dir/publish-repo"
   mkdir -p "$publish_repo"
   git -C "$publish_repo" init -q
