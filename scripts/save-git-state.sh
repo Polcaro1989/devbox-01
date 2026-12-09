@@ -15,6 +15,12 @@ SERVICE_BASELINE_FILE="${DEVBOX_SERVICE_BASELINE_FILE:-/tmp/devbox-service-basel
 
 state_require_env
 state_require_commands
+ZSTD_LEVEL="${DEVBOX_STATE_ZSTD_LEVEL:-1}"
+[[ "$ZSTD_LEVEL" =~ ^[1-9]$ ]] || {
+  echo 'DEVBOX_STATE_ZSTD_LEVEL must be between 1 and 9.' >&2
+  exit 2
+}
+snapshot_started=$SECONDS
 [[ -d "$PERSIST_ROOT" ]] || { echo "Persistent root does not exist: $PERSIST_ROOT" >&2; exit 1; }
 [[ -f "$EXCLUDES_FILE" ]] || { echo "State exclusions file does not exist: $EXCLUDES_FILE" >&2; exit 1; }
 
@@ -26,6 +32,7 @@ fi
 
 work_dir="$(mktemp -d /tmp/devbox-state-save.XXXXXX)"
 cleanup() {
+  echo "METRIC: snapshot total seconds=$((SECONDS - snapshot_started))"
   rm -rf "$work_dir"
 }
 trap cleanup EXIT
@@ -78,6 +85,7 @@ if [[ "$PERSIST_ROOT" == "/home/runner" ]] && command -v sudo >/dev/null 2>&1; t
   bash "$SCRIPT_DIR/system-delta-state.sh" save "$state_meta_dir"
 fi
 
+docker_started=$SECONDS
 full_docker_state="${DEVBOX_FULL_DOCKER_STATE:-auto}"
 if [[ ( "$full_docker_state" == "1" || ( "$full_docker_state" == "auto" && "$PERSIST_ROOT" == "/home/runner" ) ) ]] && command -v docker >/dev/null 2>&1; then
   mkdir -p "$PERSIST_ROOT/.devbox-system-state/docker-engine"
@@ -86,23 +94,27 @@ elif [[ -e "$PERSIST_ROOT/.config/devbox/docker-projects.tsv" || -e "$PERSIST_RO
   # Backward-compatible synthetic/legacy tests only. Real Actions runners use the full engine snapshot above.
   python3 "$SCRIPT_DIR/docker-project-state.py" save "$PERSIST_ROOT"
 fi
+echo "METRIC: snapshot docker seconds=$((SECONDS - docker_started))"
 
 archive="$work_dir/snapshot.tar.zst"
 encrypted="$work_dir/snapshot.tar.zst.gpg"
-verify_archive="$work_dir/verify.tar.zst"
 passfile="$work_dir/passphrase"
 publish_dir="$work_dir/publish"
 mkdir -p "$publish_dir"
 
 echo "Creating persistent-state archive from $PERSIST_ROOT ..."
-tar -I 'zstd -T0 -9' -cpf "$archive" \
+echo "METRIC: snapshot compression level=$ZSTD_LEVEL"
+compress_started=$SECONDS
+tar -I "zstd -T0 -$ZSTD_LEVEL" -cpf "$archive" \
   --anchored --exclude-from="$EXCLUDES_FILE" \
   -C "$PERSIST_ROOT" .
 
 content_hash="$(sha256sum "$archive" | awk '{print $1}')"
 printf '%s  snapshot.tar.zst\n' "$content_hash" > "$publish_dir/content.sha256"
+echo "METRIC: snapshot compress seconds=$((SECONDS - compress_started))"
 
 state_write_passphrase_file "$passfile"
+encrypt_started=$SECONDS
 gpg --batch --yes --pinentry-mode loopback \
   --passphrase-file "$passfile" \
   --symmetric --cipher-algo AES256 --compress-algo none \
@@ -110,21 +122,29 @@ gpg --batch --yes --pinentry-mode loopback \
 
 encrypted_hash="$(sha256sum "$encrypted" | awk '{print $1}')"
 printf '%s  snapshot.tar.zst.gpg\n' "$encrypted_hash" > "$publish_dir/manifest.sha256"
+echo "METRIC: snapshot encrypt seconds=$((SECONDS - encrypt_started))"
 
+verify_started=$SECONDS
 # Verify both integrity and decryptability before touching remote storage.
 (
   cd "$work_dir"
   sha256sum -c "$publish_dir/manifest.sha256"
 )
-gpg --batch --yes --pinentry-mode loopback \
-  --passphrase-file "$passfile" \
-  --output "$verify_archive" \
-  --decrypt "$encrypted" >/dev/null 2>&1
-[[ "$(sha256sum "$verify_archive" | awk '{print $1}')" == "$content_hash" ]] || {
+# Decrypt to a streaming SHA-256 sink: verification is byte-for-byte
+# equivalent but does not duplicate the entire multi-GB plaintext archive.
+decrypted_hash="$(
+  gpg --batch --yes --pinentry-mode loopback \
+    --passphrase-file "$passfile" \
+    --decrypt "$encrypted" 2>/dev/null |
+    sha256sum | awk '{print $1}'
+)"
+[[ "$decrypted_hash" == "$content_hash" ]] || {
   echo 'Decrypted archive verification failed.' >&2
   exit 1
 }
-tar --zstd -tf "$verify_archive" >/dev/null
+# The exact same plaintext archive was hashed above; list it to validate tar.
+tar --zstd -tf "$archive" >/dev/null
+echo "METRIC: snapshot verify seconds=$((SECONDS - verify_started))"
 
 encrypted_size="$(stat -c '%s' "$encrypted")"
 use_release=0
@@ -220,6 +240,7 @@ else
   fi
 fi
 
+publish_started=$SECONDS
 split -b "$CHUNK_BYTES" -d -a 4 "$encrypted" "$publish_dir/state.part-"
 chunk_count="$(find "$publish_dir" -maxdepth 1 -type f -name 'state.part-*' | wc -l | tr -d ' ')"
 [[ "$chunk_count" -gt 0 ]] || { echo 'Snapshot splitting produced no chunks.' >&2; exit 1; }
@@ -241,6 +262,7 @@ if (( use_release == 1 )); then
   committed_generation="$(state_publish_release_from_dir "$publish_dir" | tail -n 1)"
   echo "Persistent state saved successfully to GitHub Release ($STATE_RELEASE_TAG): $encrypted_size encrypted bytes in $chunk_count chunk(s)."
   if [[ "${DEVBOX_STATE_COMMIT_RELEASE_POINTER:-0}" != 1 ]]; then
+    echo "METRIC: snapshot publish seconds=$((SECONDS - publish_started))"
     exit 0
   fi
   [[ "$committed_generation" =~ ^[0-9a-f]{32}$ ]] || {
@@ -309,3 +331,4 @@ fi
   echo "METRIC: git push seconds=$((SECONDS - phase_started)) bytes=$encrypted_size"
 
   echo "Persistent state saved successfully to Git branch ($STATE_BRANCH): verified generation in commit $new_commit."
+  echo "METRIC: snapshot publish seconds=$((SECONDS - publish_started))"
