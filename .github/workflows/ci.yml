@@ -2,7 +2,7 @@ name: devbox-ci
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat/hourly-persistence-safe-20261209]
   pull_request:
     branches: [main]
   workflow_dispatch:
