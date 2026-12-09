@@ -6,6 +6,8 @@ state_dir="${2:?state directory required}"
 machine_root="${DEVBOX_MACHINE_ROOT:-/}"
 service_control="${DEVBOX_DOCKER_SERVICE_CONTROL:-1}"
 stop_timeout="${DEVBOX_DOCKER_STOP_TIMEOUT:-120}"
+final_save="${DEVBOX_FINAL_SAVE:-0}"
+[[ "$final_save" == 0 || "$final_save" == 1 ]] || { echo 'Invalid DEVBOX_FINAL_SAVE' >&2; exit 2; }
 
 run_root() {
   if [[ "$machine_root" == "/" && "$(id -u)" -ne 0 ]]; then
@@ -40,6 +42,13 @@ stop_engine() {
   command -v systemctl >/dev/null 2>&1 || return 0
   run_root systemctl stop docker.service docker.socket 2>/dev/null || true
   run_root systemctl stop containerd.service 2>/dev/null || true
+  local unit
+  for unit in docker.service docker.socket containerd.service; do
+    if service_is_active "$unit"; then
+      echo "Cannot capture Docker state while $unit is active." >&2
+      return 1
+    fi
+  done
 }
 
 start_engine() {
@@ -101,12 +110,14 @@ case "$mode" in
       fi
     fi
 
-    stop_engine
     cleanup_save() {
-      start_engine "$docker_active" "$containerd_active" >/dev/null 2>&1 || true
-      restart_previously_running "$running_file" >/dev/null 2>&1 || true
+      if [[ "$final_save" == 0 ]]; then
+        start_engine "$docker_active" "$containerd_active" >/dev/null 2>&1 || true
+        restart_previously_running "$running_file" >/dev/null 2>&1 || true
+      fi
     }
     trap cleanup_save EXIT
+    stop_engine
 
     present=()
     for rel in "${relative_paths[@]}"; do
@@ -127,8 +138,14 @@ case "$mode" in
     mv "$tmp" "$archive"
     (cd "$state_dir" && sha256sum engine.tar.zst > engine.sha256)
 
-    start_engine "$docker_active" "$containerd_active"
-    restart_previously_running "$running_file"
+    # The terminating runner never needs to serve traffic again. Restarting
+    # Docker here can fail on a port binding and prevent the outer Git publish.
+    if [[ "$final_save" == 0 ]]; then
+      start_engine "$docker_active" "$containerd_active"
+      restart_previously_running "$running_file"
+    else
+      echo 'Final Docker checkpoint: engine remains stopped until runner teardown.'
+    fi
     trap - EXIT
     echo 'PASS: Docker/containerd engine state saved'
     ;;
@@ -150,17 +167,26 @@ case "$mode" in
       done < "$state_dir/services.env"
     fi
 
+    # Consume and validate the complete archive listing before stopping services
+    # or deleting paths. A short-circuit grep on the tar stream can cause
+    # SIGPIPE under pipefail and silently leave stale runner data in place.
+    listing="$(mktemp /tmp/devbox-docker-listing.XXXXXX)"
+    trap 'rm -f "$listing"' EXIT
+    tar --zstd -tf "$state_dir/engine.tar.zst" > "$listing"
+
     stop_engine
     cleanup_restore() {
+      rm -f "$listing"
       start_engine "$docker_active" "$containerd_active" >/dev/null 2>&1 || true
     }
     trap cleanup_restore EXIT
 
     for rel in "${relative_paths[@]}"; do
-      if tar --zstd -tf "$state_dir/engine.tar.zst" | grep -Eq "^(./)?${rel}(/|$)"; then
+      if grep -Eq "^(\\./)?${rel}(/|$)" "$listing"; then
         run_root rm -rf -- "$machine_root/$rel"
       fi
     done
+    rm -f "$listing"
     run_root tar --zstd --acls --xattrs --numeric-owner -xpf "$state_dir/engine.tar.zst" -C "$machine_root"
 
     start_engine "$docker_active" "$containerd_active"

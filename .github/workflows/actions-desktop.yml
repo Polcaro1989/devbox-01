@@ -128,7 +128,7 @@ jobs:
         if: always()
         run: |
           if [[ -f /tmp/devbox-session-ready ]]; then
-            bash scripts/save-git-state.sh
+            DEVBOX_FINAL_SAVE=1 bash scripts/save-git-state.sh
           else
             echo 'Session never became ready; refusing to overwrite the previous persistent state.'
           fi
