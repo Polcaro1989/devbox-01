@@ -221,14 +221,36 @@ else
   phase_started=$SECONDS
   git -C "$publish_repo" add -A
   echo "METRIC: git add seconds=$((SECONDS - phase_started))"
-  phase_started=$SECONDS
-  git -C "$publish_repo" commit -q -m "devbox state $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  echo "METRIC: git commit seconds=$((SECONDS - phase_started))"
   git -C "$publish_repo" remote add origin "$remote_url"
 
-  # The remote ref changes only here, after the new state has been fully verified.
+  # Preserve every verified state generation in the same project's Git branch.
+  # Fetch commit/tree metadata only; avoid downloading previous large payloads.
+  parent_commit=''
+  if state_probe_branch "$publish_repo"; then
+    git -C "$publish_repo" fetch -q --no-tags --depth=1 --filter=blob:none \
+      origin "refs/heads/$STATE_BRANCH"
+    parent_commit="$(git -C "$publish_repo" rev-parse FETCH_HEAD)"
+  else
+    probe_status=$?
+    [[ "$probe_status" -eq 2 ]] || exit "$probe_status"
+  fi
+
   phase_started=$SECONDS
-  git -C "$publish_repo" push -q --force origin "HEAD:refs/heads/$STATE_BRANCH"
+  tree_id="$(git -C "$publish_repo" write-tree)"
+  if [[ -n "$parent_commit" ]]; then
+    new_commit="$(printf 'devbox state %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" |
+      git -C "$publish_repo" commit-tree "$tree_id" -p "$parent_commit")"
+  else
+    new_commit="$(printf 'devbox state %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" |
+      git -C "$publish_repo" commit-tree "$tree_id")"
+  fi
+  git -C "$publish_repo" update-ref "refs/heads/$STATE_BRANCH" "$new_commit"
+  echo "METRIC: git commit seconds=$((SECONDS - phase_started))"
+
+  # Never force-push. A concurrent writer's new commit must be rejected rather
+  # than overwritten; the previous snapshot stays reachable.
+  phase_started=$SECONDS
+  git -C "$publish_repo" push -q origin "refs/heads/$STATE_BRANCH:refs/heads/$STATE_BRANCH"
   echo "METRIC: git push seconds=$((SECONDS - phase_started)) bytes=$encrypted_size"
 
   echo "Persistent state saved successfully to Git branch ($STATE_BRANCH): $encrypted_size encrypted bytes in $chunk_count chunk(s)."
