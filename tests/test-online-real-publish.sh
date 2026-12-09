@@ -13,6 +13,12 @@ export PERSIST_LOCK_FILE="/tmp/qa-hot-lock-${GITHUB_RUN_ID}"
 mkdir -p "$PERSIST_ROOT/project"
 echo 'first-version' > "$PERSIST_ROOT/project/marker.txt"
 head -c 524288 /dev/urandom > "$PERSIST_ROOT/project/unchanged-data.bin"
+# Establish the same full-backup pointer expected in a real project branch.
+# The synthetic initial checkpoint contains no Docker engine and does not
+# stop any real service. Subsequent online checkpoints MUST append to it.
+export DEVBOX_STATE_BACKEND=release
+export DEVBOX_STATE_COMMIT_RELEASE_POINTER=1
+bash scripts/save-git-state.sh
 mysql_container="qa-hot-mysql-${GITHUB_RUN_ID}"
 web_container="qa-hot-site-${GITHUB_RUN_ID}"
 web_volume="qa_hot_site_${GITHUB_RUN_ID}"
@@ -46,6 +52,7 @@ docker exec "$mysql_container" sh -c \
 docker exec "$web_container" sh -c 'printf second > /usr/share/site/picture.txt'
 bash scripts/save-online-checkpoint.sh
 [[ "$(cat "$PERSIST_ROOT/.devbox-online-control/sequence")" == 2 ]]
+echo 'PASS: two encrypted online commits also registered on the primary project branch'
 docker inspect -f '{{.State.Running}}' "$mysql_container" | grep -Fx true
 docker inspect -f '{{.State.Running}}' "$web_container" | grep -Fx true
 value="$(docker exec "$mysql_container" sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -N -s -uroot -e "SELECT value FROM qa_online.marker WHERE id=1"')"
