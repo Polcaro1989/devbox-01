@@ -157,10 +157,100 @@ def publish(store, directory):
     store.commit(release, generation)
     return generation
 
+
+# V3 content-addressed transport: no full snapshot upload when chunks are reused.
+# Old generation assets remain intact and historical Git pointers stay restorable.
+def incremental_assets(store):
+    release = store.lookup()
+    return {a["name"]: a for a in store.assets(release)
+            if a.get("state") == "uploaded" and
+            __import__("re").fullmatch(r"b-[0-9a-f]{16}-[0-9a-f]{64}\.zst\.gpg", a["name"])} if release else {}
+
+
+def incremental_publish(store, directory):
+    from incremental_archive import validate as validate_chunks
+    manifest_path = directory / "chunks.json"
+    manifest = json.loads(manifest_path.read_text())
+    validate_chunks(manifest)
+    release = store.lookup() or store.create()
+    assets = {a["name"]: a for a in store.assets(release)}
+    missing = sorted({entry["asset"] for entry in manifest["chunks"]} - set(assets))
+    for name in missing:
+        block = directory / name
+        if not block.is_file() or block.is_symlink():
+            raise ValueError("Unstaged content block: " + name)
+        store.upload(release, name, block)
+    assets = {a["name"]: a for a in store.assets(release)}
+    for name in {entry["asset"] for entry in manifest["chunks"]}:
+        if name not in assets or assets[name].get("state") != "uploaded":
+            raise ValueError("Incomplete release content-addressed block set")
+        if name in missing and assets[name]["size"] != (directory / name).stat().st_size:
+            raise ValueError("Remote block size mismatch")
+    generation = uuid.uuid4().hex
+    manifest_name = "g" + generation + "-chunks.json"
+    store.upload(release, manifest_name, manifest_path)
+    committed_assets = {a["name"]: a for a in store.assets(release)}
+    if manifest_name not in committed_assets or committed_assets[manifest_name].get("state") != "uploaded":
+        raise ValueError("Incremental generation manifest not uploaded")
+    store.commit(release, generation)
+    return generation
+
+
+def incremental_manifest(store, generation):
+    from incremental_archive import validate as validate_chunks
+    if not re.fullmatch(r"[0-9a-f]{32}", generation):
+        raise ValueError("Explicit immutable Git generation required")
+    release = store.lookup()
+    if not release:
+        raise ValueError("Incremental release missing")
+    assets = {a["name"]: a for a in store.assets(release)}
+    name = "g" + generation + "-chunks.json"
+    if name not in assets or assets[name].get("state") != "uploaded":
+        raise ValueError("Incremental generation manifest missing")
+    if not 80 < assets[name]["size"] < 10000000:
+        raise ValueError("Invalid manifest size")
+    with tempfile.TemporaryDirectory(prefix="devbox-incremental-index-") as td:
+        tmp = Path(td) / "chunks.json"
+        store.download(assets[name], tmp)
+        manifest = json.loads(tmp.read_text())
+    validate_chunks(manifest)
+    return manifest, assets
+
+
+def incremental_fetch(store, destination, generation):
+    from incremental_archive import reconstruct
+    manifest, assets = incremental_manifest(store, generation)
+    destination.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="devbox-incremental-fetch-") as td:
+        blocks = Path(td)
+        for name in sorted({c["asset"] for c in manifest["chunks"]}):
+            asset = assets.get(name)
+            if not asset or asset.get("state") != "uploaded":
+                raise ValueError("Missing historical encrypted block: " + name)
+            store.download(asset, blocks / name)
+        reconstruct(manifest, blocks, destination / "snapshot.tar",
+                    os.environ["DEVBOX_STATE_PASSWORD"])
+    (destination / "content.sha256").write_text(
+        manifest["content_sha256"] + "  snapshot.tar\n")
+    return manifest["content_sha256"]
+
 def main():
     command, tag, directory = sys.argv[1:4]
     requested_generation = sys.argv[4] if len(sys.argv) > 4 else ""
     store = Store(os.environ["DEVBOX_STATE_REPO"], os.environ["DEVBOX_STATE_TOKEN"], tag)
+    if command == "incremental-assets":
+        for name in sorted(incremental_assets(store)):
+            print(name)
+        return 0
+    if command == "incremental-publish":
+        print(incremental_publish(store, Path(directory)))
+        return 0
+    if command == "incremental-fetch":
+        incremental_fetch(store, Path(directory), requested_generation)
+        return 0
+    if command == "incremental-digest":
+        print(incremental_manifest(store, requested_generation)[0]["content_sha256"])
+        return 0
     if command == "publish":
         print(publish(store, Path(directory)))
     else:
