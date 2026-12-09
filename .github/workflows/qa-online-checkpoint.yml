@@ -30,5 +30,7 @@ jobs:
         run: bash tests/test-online-checkpoint.sh
       - name: ATDD require no-downtime live workflow wiring
         run: bash tests/test-online-wiring.sh
+      - name: ATDD commit and push each checkpoint to project branch
+        run: bash tests/test-online-project-commit.sh
       - name: Existing session scheduler regression
         run: bash tests/test-hourly-checkpoints.sh
