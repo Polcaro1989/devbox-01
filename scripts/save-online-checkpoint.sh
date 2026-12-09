@@ -110,8 +110,10 @@ PYTHON
       tar --listed-incremental="$inventory/volume-$name.snar" \
         -I 'zstd -T0 -1' -cpf "$payload/volumes/$name.tar.zst" -C "$mount" .
     else
+      # Elevation only reads the volume; stdout is redirected by the unprivileged
+      # caller so encrypted publishing can read the archive without root.
       sudo tar --listed-incremental="$inventory/volume-$name.snar" \
-        -I 'zstd -T0 -1' -cpf "$payload/volumes/$name.tar.zst" -C "$mount" .
+        -I 'zstd -T0 -1' -cpf - -C "$mount" . > "$payload/volumes/$name.tar.zst"
     fi
   done < "$work/volumes"
 fi
