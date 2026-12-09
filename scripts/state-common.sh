@@ -112,7 +112,7 @@ state_git_read_content_hash() {
 state_release_helper() {
   local here
   here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  python3 "$here/release_store.py" "$1" "$STATE_RELEASE_TAG" "${2:-.}" "${3:-}"
+  python3 "$here/release_store.py" "$1" "$STATE_RELEASE_TAG" "${2:-.}" "${3:-}" "${4:-}"
 }
 
 state_fetch_release_to_dir() {
@@ -147,6 +147,24 @@ state_fetch_incremental_to_dir() {
 
 state_release_incremental_digest() {
   state_release_helper incremental-digest . "$1"
+}
+
+# V4: new immutable Release per generation, with cross-generation encrypted
+# block references. Unlimited releases avoid the GitHub 1000-assets/release cap.
+state_release_rotating_index() {
+  state_release_helper rotating-index . "$2" "$1"
+}
+
+state_publish_rotating_from_dir() {
+  state_release_helper rotating-publish "$1" "$3" "$2"
+}
+
+state_fetch_rotating_to_dir() {
+  state_release_helper rotating-fetch "$1" "$3" "$2"
+}
+
+state_release_rotating_digest() {
+  state_release_helper rotating-digest . "$2" "$1"
 }
 
 state_write_passphrase_file() {
