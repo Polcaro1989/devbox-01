@@ -27,7 +27,7 @@ docker run -d --name "$web_container" -v "$web_volume:/usr/share/site" \
   alpine:3.23 sh -c 'trap "exit 0" TERM INT; while :; do sleep 300 & wait $!; done' >/dev/null
 ready=0
 for n in $(seq 1 90); do
-  if docker exec "$mysql_container" sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqladmin ping -uroot' >/dev/null 2>&1; then
+  if docker exec "$mysql_container" sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -N -s -uroot -e 'SELECT 1'' >/dev/null 2>&1; then
     ready=1
     break
   fi
