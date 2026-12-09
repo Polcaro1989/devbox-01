@@ -68,8 +68,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Record job start time
-        run: echo "DEVBOX_SESSION_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+      - name: Record bootstrap start time
+        run: echo "DEVBOX_BOOTSTRAP_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
 
       - name: Validate access and persistence secrets
         shell: bash
@@ -121,6 +121,7 @@ jobs:
 
       - name: Session information
         run: |
+          echo "DEVBOX_SESSION_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
           sudo install -m 0755 scripts/request-session-stop.sh /usr/local/bin/devbox-stop
           printf '%s\n' "$GITHUB_RUN_ID" > /tmp/devbox-current-run-id
           rm -f "/tmp/devbox-stop-requested-$GITHUB_RUN_ID" "/tmp/devbox-session-end-reason-$GITHUB_RUN_ID"
@@ -130,7 +131,7 @@ jobs:
           echo 'Username: runner'
           echo 'Password: use the existing DESKTOP_PASSWORD repository secret.'
           echo "Persistent identity root: $DEVBOX_IDENTITY_ROOT"
-          echo 'Persistent state: encrypted hourly checkpoints and verified full final save at 5h30.'
+          echo 'Persistent state: encrypted incremental checkpoints every five minutes and verified final save after 5h30 of active SSH availability.'
           echo 'Connect your computer to the same Tailscale network first.'
           echo 'To stop gracefully, run: devbox-stop'
           touch /tmp/devbox-boot.marker
