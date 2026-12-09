@@ -1,140 +1,84 @@
 name: Actions Server
 
+# QA-only variant. The real main branch workflow is NOT changed.
 on:
+  push:
+    branches:
+      - qa/deadline-restart-20261209
   workflow_dispatch:
     inputs:
       devbox_name:
-        description: Logical devbox identity and MagicDNS hostname
         required: true
-        default: devbox-01
         type: string
       state_branch:
-        description: Dedicated persistent-state branch for this devbox/profile
         required: true
-        default: container_wordpress_2027
         type: string
 
 permissions:
   contents: read
   actions: write
 
-concurrency:
-  group: actions-server-v2-${{ github.repository }}-${{ inputs.devbox_name || 'devbox-01' }}-${{ inputs.state_branch || 'container_wordpress_2027' }}
-  cancel-in-progress: false
-
 jobs:
-  server:
-    if: ${{ github.actor == 'Polcaro1989' || github.actor == 'github-actions[bot]' }}
+  qa-expiration-dispatch:
+    if: github.ref == 'refs/heads/qa/deadline-restart-20261209' && github.actor == 'Polcaro1989'
     runs-on: ubuntu-latest
-    timeout-minutes: 355
-    env:
-      SSH_PASSWORD: ${{ secrets.DESKTOP_PASSWORD }}
-      DEVBOX_SSH_PUBLIC_KEY: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPcgaCzOp2KM/GpQJsc28CATlaVG9XxeRnxvqI1IQDm/ devbox-actions-windows'
-      TAILSCALE_AUTHKEY: ${{ secrets.TAILSCALE_AUTHKEY }}
-      TAILSCALE_VERSION: '1.104.5'
-      DEVBOX_NAME: ${{ inputs.devbox_name || 'devbox-01' }}
-      DEVBOX_IDENTITY_ROOT: /home/runner/.devbox-identities/${{ inputs.devbox_name || 'devbox-01' }}
-      DEVBOX_STATE_REPO: ${{ github.repository }}-storage
-      DEVBOX_STATE_TOKEN: ${{ secrets.DEVBOX_STATE_TOKEN }}
-      DEVBOX_GIT_TOKEN: ${{ secrets.DEVBOX_GIT_TOKEN }}
-      DEVBOX_STATE_PASSWORD: ${{ secrets.DEVBOX_STATE_PASSWORD }}
-      DEVBOX_STATE_BRANCH: ${{ inputs.state_branch || 'container_wordpress_2027' }}
-      DEVBOX_STATE_BACKEND: git
-
+    timeout-minutes: 12
     steps:
-      - name: Checkout
+      - name: Check out unchanged production scripts
         uses: actions/checkout@v5
         with:
           persist-credentials: false
-
-      - name: Record job start time
-        run: echo "DEVBOX_SESSION_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
-
-      - name: Validate access and persistence secrets
-        shell: bash
-        run: |
-          test -n "${SSH_PASSWORD:-}" || { echo '::error::DESKTOP_PASSWORD is required.'; exit 1; }
-          (( ${#SSH_PASSWORD} >= 16 )) || { echo '::error::DESKTOP_PASSWORD must contain at least 16 characters.'; exit 1; }
-          test -n "${TAILSCALE_AUTHKEY:-}" || { echo '::error::TAILSCALE_AUTHKEY is required.'; exit 1; }
-          test -n "${DEVBOX_STATE_TOKEN:-}" || { echo '::error::DEVBOX_STATE_TOKEN is required.'; exit 1; }
-          test -n "${DEVBOX_GIT_TOKEN:-}" || { echo '::error::DEVBOX_GIT_TOKEN is required.'; exit 1; }
-          test -n "${DEVBOX_STATE_PASSWORD:-}" || { echo '::error::DEVBOX_STATE_PASSWORD is required.'; exit 1; }
-          (( ${#DEVBOX_STATE_PASSWORD} >= 24 )) || { echo '::error::DEVBOX_STATE_PASSWORD must contain at least 24 characters.'; exit 1; }
-          [[ "$DEVBOX_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,62}$ ]] || { echo '::error::Invalid DEVBOX_NAME.'; exit 1; }
-          git check-ref-format --branch "$DEVBOX_STATE_BRANCH" >/dev/null || { echo '::error::Invalid DEVBOX_STATE_BRANCH.'; exit 1; }
-          echo "::add-mask::$SSH_PASSWORD"
-          echo "::add-mask::$TAILSCALE_AUTHKEY"
-          echo "::add-mask::$DEVBOX_STATE_TOKEN"
-          echo "::add-mask::$DEVBOX_GIT_TOKEN"
-          echo "::add-mask::$DEVBOX_STATE_PASSWORD"
-
-      - name: Reclaim runner disk space
-        run: bash scripts/cleanup-runner.sh
-
-      - name: Install minimal host dependencies
+      - name: Install local QA snapshot dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends git zstd gnupg curl python3
-          sudo rm -rf /var/lib/apt/lists/*
-          git --version
-          docker --version
-          python3 --version
-          apt-mark showmanual | sort -u > /tmp/devbox-apt-baseline.txt
-          systemctl list-units --type=service --state=running --no-legend --no-pager | awk '{print $1}' | sort -u > /tmp/devbox-service-baseline.txt
-
-      - name: Restore persistent user state
-        run: bash scripts/restore-git-state.sh
-
-      - name: Configure Git identity and GitHub authentication
+          sudo apt-get install -y --no-install-recommends zstd gnupg
+      - name: Accelerate five-hour deadline on disposable runner
         shell: bash
-        run: bash scripts/configure-github-git.sh
-
-      - name: Connect persistent Tailscale identity
-        run: bash scripts/connect-tailscale.sh
-
-      - name: Start SSH server
-        run: bash scripts/start-actions-server.sh
-
-      - name: Session information
         run: |
-          sudo install -m 0755 scripts/request-session-stop.sh /usr/local/bin/devbox-stop
-          printf '%s\n' "$GITHUB_RUN_ID" > /tmp/devbox-current-run-id
-          rm -f "/tmp/devbox-stop-requested-$GITHUB_RUN_ID" "/tmp/devbox-session-end-reason-$GITHUB_RUN_ID"
-          rm -f /tmp/devbox-stop-requested /tmp/devbox-session-end-reason
-          echo "SSH: ssh $DEVBOX_NAME"
-          echo "Tailscale IPv4: $TAILSCALE_IP"
-          echo 'Username: runner'
-          echo 'Password: use the existing DESKTOP_PASSWORD repository secret.'
-          echo "Persistent identity root: $DEVBOX_IDENTITY_ROOT"
-          echo 'Persistent state: encrypted final save only; no periodic checkpoints.'
-          echo 'Connect your computer to the same Tailscale network first.'
-          echo 'To stop gracefully, run: devbox-stop'
-          touch /tmp/devbox-boot.marker
-          touch /tmp/devbox-session-ready
-
-      - name: Keep session alive until graceful stop or planned deadline
-        run: bash scripts/state-session-loop.sh
-
-      - name: Quiesce persistent Tailscale identity
-        if: always()
+          set -Eeuo pipefail
+          export DEVBOX_SESSION_CONTROL_DIR="$RUNNER_TEMP/qa-expiry-control"
+          mkdir -p "$DEVBOX_SESSION_CONTROL_DIR"
+          export DEVBOX_SESSION_STARTED_AT="$(date +%s)"
+          export DEVBOX_SESSION_SECONDS=5
+          export DEVBOX_STOP_POLL_SECONDS=1
+          bash scripts/state-session-loop.sh
+          reason="$(cat "$DEVBOX_SESSION_CONTROL_DIR/devbox-session-end-reason-$GITHUB_RUN_ID")"
+          test "$reason" = deadline
+          echo "PASS: planned deadline expired without manual stop"
+      - name: Save and restore verified QA snapshot BEFORE any restart
+        shell: bash
         run: |
-          if [[ -f /tmp/devbox-session-ready ]]; then
-            bash scripts/stop-tailscale.sh
-          else
-            echo 'Session never became ready; no persistent Tailscale state will be published.'
-          fi
-
-      - name: Final persistent state save
-        if: always()
-        run: |
-          if [[ -f /tmp/devbox-session-ready ]]; then
-            DEVBOX_FINAL_SAVE=1 bash scripts/save-git-state.sh
-          else
-            echo 'Session never became ready; refusing to overwrite the previous persistent state.'
-          fi
-
-      - name: Restart automatically after planned deadline
-        if: ${{ success() }}
+          set -Eeuo pipefail
+          export DEVBOX_STATE_REMOTE_URL="$RUNNER_TEMP/qa-expiry-state.git"
+          export DEVBOX_STATE_PASSWORD='ci-only-qa-expiry-state-not-production'
+          export DEVBOX_STATE_BRANCH='qa-expiry-state-20261209'
+          export DEVBOX_STATE_BACKEND=git
+          export DEVBOX_FULL_DOCKER_STATE=0
+          export PERSIST_LOCK_FILE="$RUNNER_TEMP/qa-state.lock"
+          export PERSIST_ROOT="$RUNNER_TEMP/qa-home"
+          mkdir -p "$PERSIST_ROOT/wordpress"
+          printf '%s\n' 'qa-only-client-marker-after-timeout' > "$PERSIST_ROOT/wordpress/client-state.txt"
+          git init -q --bare "$DEVBOX_STATE_REMOTE_URL"
+          bash scripts/save-git-state.sh
+          git --git-dir="$DEVBOX_STATE_REMOTE_URL" rev-parse --verify refs/heads/qa-expiry-state-20261209
+          export PERSIST_ROOT="$RUNNER_TEMP/qa-recovered"
+          bash scripts/restore-git-state.sh --audit
+          test ! -e "$PERSIST_ROOT"
+          bash scripts/restore-git-state.sh
+          test "$(cat "$PERSIST_ROOT/wordpress/client-state.txt")" = qa-only-client-marker-after-timeout
+          echo 'PASS: fake customer edit survived immutable encrypted final Git snapshot and restore'
+      - name: Request exactly one REAL GitHub Actions restart after deadline and verified save
+        shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: bash scripts/restart-actions-server.sh
+          DEVBOX_NAME: qa-expiry-20261209
+          DEVBOX_STATE_BRANCH: qa-expiry-state-20261209
+          DEVBOX_WORKFLOW_FILE: actions-desktop.yml
+        run: |
+          set -Eeuo pipefail
+          export DEVBOX_SESSION_CONTROL_DIR="$RUNNER_TEMP/qa-expiry-control"
+          # The verification branch contains a terminal verification-only job,
+          # so it cannot recursively start new sessions.
+          export GITHUB_REF_NAME=qa/deadline-verify-20261209
+          bash scripts/restart-actions-server.sh
+          echo 'PASS: GitHub API accepted an actual isolated restart workflow dispatch'
