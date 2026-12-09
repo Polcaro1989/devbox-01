@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -171,6 +172,21 @@ def main():
         if command == "fetch":
             for name, asset in assets.items():
                 store.download(asset, Path(directory) / name)
+        elif command == "digest":
+            # PR #11: the Release manifest is tiny; never download multi-GB
+            # encrypted chunks just to decide whether to skip a new upload.
+            digest_asset = assets["content.sha256"]
+            if not 60 <= digest_asset["size"] <= 256:
+                raise ValueError("Invalid size of remote content digest manifest")
+            with tempfile.TemporaryDirectory(prefix="devbox-release-digest-") as tmp:
+                digest_file = Path(tmp) / "content.sha256"
+                store.download(digest_asset, digest_file)
+                match = re.fullmatch(
+                    r"([0-9a-f]{64})  snapshot\.tar\.zst\n",
+                    digest_file.read_text(encoding="ascii"))
+                if not match:
+                    raise ValueError("Invalid remote content digest manifest")
+                print(match.group(1))
         elif command != "exists":
             raise ValueError("Unknown command")
     return 0
