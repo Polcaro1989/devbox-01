@@ -25,7 +25,10 @@ jobs:
         run: |
           bash -n scripts/save-online-checkpoint.sh
           bash -n tests/test-online-checkpoint.sh
+          bash -n tests/test-online-wiring.sh
       - name: TDD online incremental backup with no Docker interruption and recovery
         run: bash tests/test-online-checkpoint.sh
+      - name: ATDD require no-downtime live workflow wiring
+        run: bash tests/test-online-wiring.sh
       - name: Existing session scheduler regression
         run: bash tests/test-hourly-checkpoints.sh
