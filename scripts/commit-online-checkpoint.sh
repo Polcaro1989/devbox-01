@@ -33,14 +33,34 @@ else
 fi
 
 git -C "$work/project" checkout -q -B publisher FETCH_HEAD
+# The project may contain a modern Git->Release pointer OR a verified
+# legacy Git archive. Never migrate/remove the old snapshot in a checkpoint.
 pointer="$work/project/release-pointer.txt"
-[[ -f "$pointer" && ! -L "$pointer" ]] || { echo 'Verified full Release pointer missing.' >&2; exit 1; }
-[[ "$(sed -n '1p' "$pointer")" == 'format=devbox-release-pointer-v1' ]] || exit 1
-[[ "$(sed -n '2s/^release_tag=//p' "$pointer")" == "$STATE_RELEASE_TAG" ]] || exit 1
-[[ "$(sed -n '3s/^generation=//p' "$pointer")" =~ ^[0-9a-f]{32}$ ]] || exit 1
-[[ "$(sed -n '4s/^content_sha256=//p' "$pointer")" =~ ^[0-9a-f]{64}$ ]] || exit 1
-[[ "$(wc -l < "$pointer")" == 4 ]] || exit 1
-full_hash="$(sha256sum "$pointer" | awk '{print $1}')"
+legacy="$work/project/content.sha256"
+if [[ -f "$pointer" && ! -L "$pointer" ]]; then
+  [[ "$(sed -n '1p' "$pointer")" == 'format=devbox-release-pointer-v1' ]] || exit 1
+  [[ "$(sed -n '2s/^release_tag=//p' "$pointer")" == "$STATE_RELEASE_TAG" ]] || exit 1
+  [[ "$(sed -n '3s/^generation=//p' "$pointer")" =~ ^[0-9a-f]{32}$ ]] || exit 1
+  [[ "$(sed -n '4s/^content_sha256=//p' "$pointer")" =~ ^[0-9a-f]{64}$ ]] || exit 1
+  [[ "$(wc -l < "$pointer")" == 4 ]] || exit 1
+  base="$pointer"
+elif [[ -f "$legacy" && ! -L "$legacy" ]]; then
+  # Legacy snapshots are identified by their immutable plaintext SHA-256.
+  read -r digest archive_name < "$legacy"
+  [[ "$digest" =~ ^[0-9a-f]{64}$ && "$archive_name" == snapshot.tar.zst ]] || {
+    echo 'Invalid legacy full-backup digest.' >&2
+    exit 1
+  }
+  [[ -f "$work/project/manifest.sha256" ]] || {
+    echo 'Legacy encrypted manifest missing.' >&2
+    exit 1
+  }
+  base="$legacy"
+else
+  echo 'Verified full project pointer or legacy archive is missing.' >&2
+  exit 1
+fi
+full_hash="$(sha256sum "$base" | awk '{print $1}')"
 
 index="$work/project/online-index.txt"
 if [[ -f "$index" ]]; then
@@ -50,16 +70,28 @@ if [[ -f "$index" ]]; then
   prev_seq="$(sed -n '3s/^sequence=//p' "$index")"
   prev_full_hash="$(sed -n '6s/^full_pointer_sha256=//p' "$index")"
   [[ "$prev_format" == 'format=devbox-online-index-v1' &&
-      "$prev_run" == "$run_id" &&
       "$prev_seq" =~ ^[1-9][0-9]{0,5}$ &&
-      "$prev_full_hash" == "$full_hash" ]] || {
-    echo 'Prior online checkpoint is from another run or a different full generation.' >&2
+      "$prev_full_hash" =~ ^[0-9a-f]{64}$ ]] || {
+    echo 'Prior online index is invalid.' >&2
     exit 1
   }
-  (( sequence == prev_seq + 1 )) || {
-    echo "Out-of-order online checkpoint: expected $((prev_seq + 1)), received $sequence" >&2
-    exit 1
-  }
+  if [[ "$prev_run" == "$run_id" ]]; then
+    [[ "$prev_full_hash" == "$full_hash" ]] || {
+      echo 'Full backup generation changed during the session.' >&2
+      exit 1
+    }
+    (( sequence == prev_seq + 1 )) || {
+      echo "Out-of-order online checkpoint: expected $((prev_seq + 1)), received $sequence" >&2
+      exit 1
+    }
+  else
+    # A newly started runner MUST establish its own first complete online
+    # baseline. Older indices remain recoverable in Git history.
+    [[ "$sequence" == 1 ]] || {
+      echo 'New session must start with online checkpoint #1.' >&2
+      exit 1
+    }
+  fi
 else
   [[ "$sequence" == 1 ]] || { echo 'Missing first online checkpoint.' >&2; exit 1; }
 fi
