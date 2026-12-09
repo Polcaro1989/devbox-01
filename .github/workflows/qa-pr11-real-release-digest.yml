@@ -1,0 +1,62 @@
+name: qa-pr11-real-release-digest
+on:
+  push:
+    branches:
+      - qa/pr11-no-redundant-release-20261209
+    paths:
+      - .github/workflows/qa-pr11-real-release-digest.yml
+      - tests/test-pr11-real-release-digest.sh
+      - scripts/state-common.sh
+      - scripts/save-git-state.sh
+      - scripts/release_store.py
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  real-manifest-only:
+    if: github.repository == 'Polcaro1989/devbox-01' && github.ref == 'refs/heads/qa/pr11-no-redundant-release-20261209'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DEVBOX_STATE_REPO: ${{ github.repository }}-storage
+      DEVBOX_STATE_TOKEN: ${{ secrets.DEVBOX_STATE_TOKEN }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install compression and cryptography
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends zstd gnupg
+      - name: Verify real GitHub Releases digest-only transfer and encrypted restore
+        run: bash tests/test-pr11-real-release-digest.sh
+      - name: Remove ONLY this run's synthetic QA Release
+        if: always()
+        continue-on-error: true
+        run: |
+          python3 - <<'PY'
+          import json,os,urllib.request,urllib.error
+          repo=os.environ.get('DEVBOX_STATE_REPO','')
+          token=os.environ.get('DEVBOX_STATE_TOKEN','')
+          run=os.environ.get('GITHUB_RUN_ID','')
+          if repo!='Polcaro1989/devbox-01-storage' or not token or not run.isdigit():
+              print('SKIP QA cleanup: guard failed')
+              raise SystemExit(0)
+          tag='qa-pr11-digest-'+run
+          h={'Authorization':'Bearer '+token,'Accept':'application/vnd.github+json',
+             'X-GitHub-Api-Version':'2022-11-28'}
+          endpoint='https://api.github.com/repos/'+repo+'/releases/tags/'+tag
+          try:
+              with urllib.request.urlopen(urllib.request.Request(endpoint,headers=h),timeout=30) as response:
+                  v=json.load(response)
+          except urllib.error.HTTPError as e:
+              if e.code==404:
+                  print('PASS: no QA Release to clean')
+                  raise SystemExit(0)
+              raise
+          if v.get('tag_name')!=tag: raise RuntimeError('Refusing to delete a non-QA Release')
+          url='https://api.github.com/repos/'+repo+'/releases/'+str(v['id'])
+          with urllib.request.urlopen(urllib.request.Request(url,method='DELETE',headers=h),timeout=30) as resp:
+              assert resp.status==204
+          print('PASS: synthetic QA Release cleaned; customer snapshots untouched')
+          PY
