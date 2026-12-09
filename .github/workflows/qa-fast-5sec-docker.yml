@@ -1,0 +1,87 @@
+name: qa-fast-5sec-docker
+
+on:
+  push:
+    branches: [qa/fast-docker-e2e-20261209]
+    paths: [.github/workflows/qa-fast-5sec-docker.yml]
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  verify-save-and-restart:
+    if: github.repository == 'Polcaro1989/devbox-01'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      DEVBOX_NAME: qa-fast-five-sec-docker-20261209
+      DEVBOX_STATE_REPO: ${{ github.repository }}-storage
+      DEVBOX_STATE_TOKEN: ${{ secrets.DEVBOX_STATE_TOKEN }}
+      DEVBOX_STATE_PASSWORD: qa-e2e-five-second-docker-only-not-client-data
+      DEVBOX_STATE_BACKEND: release
+      DEVBOX_STATE_COMMIT_RELEASE_POINTER: '1'
+      DEVBOX_FULL_DOCKER_STATE: '1'
+      DEVBOX_CHECKPOINT_ENABLED: '0'
+      DEVBOX_STATE_ZSTD_LEVEL: '1'
+      DEVBOX_DOCKER_ZSTD_LEVEL: '1'
+      DEVBOX_SESSION_SECONDS: '5'
+      DEVBOX_STOP_POLL_SECONDS: '1'
+      DEVBOX_SESSION_CONTROL_DIR: /tmp/qa-five-sec-control
+      PERSIST_ROOT: /tmp/qa-five-sec-home
+      PERSIST_LOCK_FILE: /tmp/qa-five-sec.lock
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install state dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends zstd gnupg
+      - name: Prepare synthetic Docker volume and five-second deadline
+        run: |
+          set -Eeuo pipefail
+          echo "DEVBOX_STATE_BRANCH=qa-fast-five-sec-docker-state-$GITHUB_RUN_ID" >> "$GITHUB_ENV"
+          echo "DEVBOX_STATE_RELEASE_TAG=qa-fast-five-sec-docker-state-$GITHUB_RUN_ID" >> "$GITHUB_ENV"
+          mkdir -p "$PERSIST_ROOT/site" "$DEVBOX_SESSION_CONTROL_DIR"
+          # DISPOSABLE QA RUNNER ONLY: remove preinstalled unused Docker images
+          # so the acceptance fixture measures application state, not image cache.
+          docker system prune -a --volumes --force
+          docker builder prune -a --force
+          docker pull alpine:3.23
+          docker volume create qa_five_sec_docker_volume
+          docker run -d --name qa-five-sec-docker-container --mount type=volume,source=qa_five_sec_docker_volume,target=/data alpine:3.23 sleep 36000
+          echo 'qa-five-sec-docker' > "$PERSIST_ROOT/site/site-origin.txt"
+          echo 'before' > "$PERSIST_ROOT/site/site-state.txt"
+          echo 'before' | docker exec -i qa-five-sec-docker-container sh -c 'cat > /data/persisted.txt'
+          echo "DEVBOX_SESSION_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+      - name: Expire exactly after five seconds
+        run: |
+          set -Eeuo pipefail
+          bash scripts/state-session-loop.sh
+          test "$(cat "$DEVBOX_SESSION_CONTROL_DIR/devbox-session-end-reason-$GITHUB_RUN_ID")" = deadline
+          echo 'PASS: deadline expired'
+      - name: Final Docker save and audit
+        run: |
+          set -Eeuo pipefail
+          echo 'qa-final-after-five-second-deadline' > "$PERSIST_ROOT/site/site-state.txt"
+          echo 'qa-volume-final-five-sec' | docker exec -i qa-five-sec-docker-container sh -c 'cat > /data/persisted.txt'
+          (cd "$PERSIST_ROOT/site" && sha256sum site-origin.txt site-state.txt > site-hash.sha256)
+          DEVBOX_FINAL_SAVE=1 bash scripts/save-git-state.sh | tee "$RUNNER_TEMP/qa-fast-snapshot-metrics.log"
+          for stage in docker compress encrypt verify publish total; do
+            grep -Eq "METRIC: snapshot $stage seconds=[0-9]+" "$RUNNER_TEMP/qa-fast-snapshot-metrics.log" || {
+              echo "FAIL: snapshot stage timing missing: $stage" >&2
+              exit 1
+            }
+          done
+          test ! -s "$PERSIST_ROOT/.devbox-system-state/docker-engine/forced-containers.txt" || {
+            echo 'FAIL: QA fixture container was SIGKILLed instead of shutting down cleanly' >&2
+            exit 1
+          }
+          bash scripts/restore-git-state.sh --audit
+          echo 'PASS: final Docker snapshot uploaded and audited'
+      - name: Real automatic restart
+        if: success()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash scripts/restart-actions-server.sh
