@@ -43,7 +43,7 @@ elif cmd=='digest':
     generation=pointer.read_text() if pointer.is_file() else ''
     if not generation:sys.exit(2)
     raw=(base/'generations'/generation/'content.sha256').read_text()
-    assert raw.endswith('  snapshot.tar.zst\\n')
+    assert raw.splitlines()[0].endswith('  snapshot.tar.zst')
     print(raw.split()[0])
 else:
     raise ValueError('unknown operation')
