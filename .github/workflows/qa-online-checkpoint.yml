@@ -1,0 +1,31 @@
+name: qa-online-checkpoint-no-downtime
+on:
+  push:
+    branches: [qa/non-disruptive-hourly-20261209]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: qa-online-checkpoint-no-downtime
+  cancel-in-progress: true
+jobs:
+  incremental-no-downtime:
+    if: github.repository == 'Polcaro1989/devbox-01' && github.ref == 'refs/heads/qa/non-disruptive-hourly-20261209'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install needed backup tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends zstd gnupg
+      - name: Shell syntax validation
+        run: |
+          bash -n scripts/save-online-checkpoint.sh
+          bash -n tests/test-online-checkpoint.sh
+      - name: TDD online incremental backup with no Docker interruption and recovery
+        run: bash tests/test-online-checkpoint.sh
+      - name: Existing session scheduler regression
+        run: bash tests/test-hourly-checkpoints.sh
