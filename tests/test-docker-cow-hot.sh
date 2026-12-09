@@ -52,6 +52,7 @@ test ! -s "$QA_LOG"
 test ! -e "$QA_VIEW"
 printf 'wp-after-capture\n' > "$QA_SOURCE/var/lib/docker/volumes/wp/_data/content"
 export DEVBOX_MACHINE_ROOT="$tmp/restored"
+mkdir -p "$DEVBOX_MACHINE_ROOT"
 export DEVBOX_DOCKER_SERVICE_CONTROL=0
 bash "$root/scripts/docker-engine-state.sh" restore "$tmp/snapshot"
 test "$(cat "$DEVBOX_MACHINE_ROOT/var/lib/docker/volumes/wp/_data/content")" = wp-v1
