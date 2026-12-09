@@ -143,7 +143,7 @@ git -C "$tmp/forgery" add release-pointer.txt
 git -C "$tmp/forgery" commit -qm 'qa pointer forgery'
 forged="$(git -C "$tmp/forgery" rev-parse HEAD)"
 git -C "$tmp/forgery" remote add origin "$tmp/state.git"
-git -C "$tmp/forgery" push -q origin HEAD:refs/heads/qa-rotation-tampered
+git -C "$tmp/forgery" push -q --force origin HEAD:refs/heads/qa-rotation-tampered
 if DEVBOX_STATE_BRANCH=qa-rotation-tampered DEVBOX_STATE_RELEASE_TAG=devbox-state-rotation-dotnet PERSIST_ROOT="$tmp/should-not-restore" bash "$tmp/scripts/restore-git-state.sh" > "$tmp/forgery-error.log" 2>&1; then
   echo 'FAIL: pointer referencing different state release was accepted' >&2; exit 1
 fi
