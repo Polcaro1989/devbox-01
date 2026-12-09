@@ -172,6 +172,13 @@ def main():
         if command == "fetch":
             for name, asset in assets.items():
                 store.download(asset, Path(directory) / name)
+        elif command == "generation":
+            # Identify the exact immutable generation that was already
+            # uploaded and made current before committing a small Git index.
+            pointer = POINTER.fullmatch((release.get("body") or "").strip())
+            if not pointer:
+                raise ValueError("Release has no committed generation")
+            print(pointer.group(1))
         elif command == "digest":
             # PR #11: the Release manifest is tiny; never download multi-GB
             # encrypted chunks just to decide whether to skip a new upload.
