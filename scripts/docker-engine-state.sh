@@ -86,6 +86,54 @@ relative_paths=(
 )
 
 case "$mode" in
+  hot-save)
+    # COW snapshots keep arbitrary Docker/Compose workloads available while
+    # capturing an immutable crash-consistent filesystem view.
+    [[ "$final_save" == 0 ]] || {
+      echo 'Hot Docker checkpoints are only permitted before final shutdown.' >&2; exit 2;
+    }
+    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    cow_script="${DEVBOX_COW_SCRIPT:-$script_dir/docker-cow-state.sh}"
+    [[ -f "$cow_script" ]] || { echo 'Docker COW snapshot helper missing.' >&2; exit 1; }
+    mkdir -p "$state_dir"
+    docker_active=0
+    containerd_active=0
+    service_is_active docker.service && docker_active=1 || true
+    service_is_active containerd.service && containerd_active=1 || true
+    [[ "$docker_active" == 1 ]] || {
+      echo 'Docker daemon must be running during a hot checkpoint.' >&2; exit 1;
+    }
+    docker info >/dev/null
+    docker ps --format '{{.Names}}' > "$state_dir/running-containers.txt"
+    : > "$state_dir/forced-containers.txt"
+    printf 'docker_active=%s\ncontainerd_active=%s\n' "$docker_active" "$containerd_active" > "$state_dir/services.env"
+    view="$(bash "$cow_script" begin)"
+    [[ -d "$view" && "$view" == /tmp/* ]] || {
+      echo 'Invalid hot snapshot view returned by COW helper.' >&2; exit 1;
+    }
+    hot_cleanup() {
+      bash "$cow_script" end "$view" || echo '::warning::Could not fully clean hot COW snapshot view.' >&2
+    }
+    trap hot_cleanup EXIT
+    present=()
+    for rel in "${relative_paths[@]}"; do
+      [[ -e "$view/$rel" ]] && present+=("$rel")
+    done
+    [[ "${#present[@]}" -gt 0 ]] || {
+      echo 'Empty Docker COW snapshot is invalid.' >&2; exit 1;
+    }
+    tmp="$state_dir/engine.tar.zst.tmp"
+    archive="$state_dir/engine.tar.zst"
+    rm -f "$tmp"
+    started=$SECONDS
+    run_root tar -I "zstd -T0 -$docker_zstd_level" --acls --xattrs --numeric-owner -cpf "$tmp" -C "$view" "${present[@]}"
+    run_root chown "$(id -u):$(id -g)" "$tmp" 2>/dev/null || true
+    mv "$tmp" "$archive"
+    (cd "$state_dir" && sha256sum engine.tar.zst > engine.sha256)
+    docker info >/dev/null
+    echo "METRIC: live Docker COW compression seconds=$((SECONDS - started))"
+    echo 'PASS: Docker COW checkpoint published locally with running services uninterrupted.'
+    ;;
   save)
     mkdir -p "$state_dir"
     docker_active=0
@@ -195,7 +243,12 @@ case "$mode" in
 
     for rel in "${relative_paths[@]}"; do
       if grep -Eq "^(\\./)?${rel}(/|$)" "$listing"; then
-        run_root rm -rf -- "$machine_root/$rel"
+        if mountpoint -q "$machine_root/$rel"; then
+          # Retain Btrfs bind mounts during restore; only clear their contents.
+          run_root find "$machine_root/$rel" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+        else
+          run_root rm -rf -- "$machine_root/$rel"
+        fi
       fi
     done
     rm -f "$listing"
