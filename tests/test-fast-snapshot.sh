@@ -24,7 +24,7 @@ printf 'wordpress-files-and-configuration\n' > "$PERSIST_ROOT/site/site.txt"
 # Mixed high-entropy and compressible content exercises encryption, hash, and archive listing.
 head -c 8388608 /dev/urandom > "$PERSIST_ROOT/site/random.bin"
 dd if=/dev/zero of="$PERSIST_ROOT/site/zero.bin" bs=1048576 count=8 status=none
-sha256sum "$PERSIST_ROOT/site/"* > "$tmp/expected.sha256"
+(cd "$PERSIST_ROOT" && sha256sum site/* > "$tmp/expected.sha256")
 
 echo 'RED/GREEN: require explicit fast compression plus per-stage timings'
 bash "$root/scripts/save-git-state.sh" > "$tmp/save.log" 2>&1 || {
