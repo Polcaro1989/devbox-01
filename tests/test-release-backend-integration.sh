@@ -33,11 +33,18 @@ if command == "publish":
     tmp.write_text(version)
     os.replace(tmp, pointer)
 elif command == "fetch":
+    if os.environ.get("QA_FORBID_FULL_FETCH") == "1":
+        raise RuntimeError("Full Release payload fetch during digest preflight")
     if not pointer.is_file():
         sys.exit(2)
     folder = root / "generations" / pointer.read_text()
     for p in folder.iterdir():
         shutil.copy2(p, pathlib.Path(directory) / p.name)
+elif command == "digest":
+    if not pointer.is_file():
+        sys.exit(2)
+    folder = root / "generations" / pointer.read_text()
+    print((folder / "content.sha256").read_text().split()[0])
 else:
     raise ValueError("unknown command")
 PY
@@ -73,6 +80,13 @@ cmp "$tmp/home-a/uploads/client.bin" "$tmp/restored-a/uploads/client.bin" ||
 test "$(cat "$tmp/restored-a/uploads/marker.txt")" = alpha-updated ||
  fail 'Release marker missing'
 echo 'PASS: snapshots above Git limit fall back to release generations and restore identically'
+
+# PR #11: checking an unchanged large Release must read the small manifest,
+# never download or copy the full snapshot again.
+QA_FORBID_FULL_FETCH=1 bash "$tmp/scripts/save-git-state.sh"
+test "$(cat "$tmp/release-store/devbox-qa-state-alpha/current")" = "$first" ||
+ fail 'Unchanged snapshot replaced the Release generation'
+echo 'PASS: PR #11 unchanged Release check avoids full payload transfer'
 
 # An interrupted release upload must NOT change the committed generation.
 printf '%s\n' 'alpha-newer' > "$tmp/home-a/uploads/marker.txt"
