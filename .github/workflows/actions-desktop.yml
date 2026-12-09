@@ -27,7 +27,7 @@ jobs:
       DEVBOX_STATE_BRANCH: ${{ inputs.state_branch }}
       DEVBOX_STATE_RELEASE_TAG: qa-lifecycle-5h30-20261209
       DEVBOX_STATE_COMMIT_RELEASE_POINTER: '1'
-      DEVBOX_FULL_DOCKER_STATE: '0'
+      DEVBOX_FULL_DOCKER_STATE: '1'
       PERSIST_ROOT: /tmp/qa-recovered-long
     steps:
       - name: Checkout QA-only scripts
@@ -52,7 +52,9 @@ jobs:
           test -s "$PERSIST_ROOT/site/site-hash.sha256"
           (cd "$PERSIST_ROOT/site" && sha256sum -c site-hash.sha256)
           test "$(cat "$PERSIST_ROOT/site/checkpoint-count.txt")" = 5
-          echo 'PASS: real 5h30 final state and five hourly marker updates survived on new runner'
+          test "$(docker inspect -f '{{.State.Running}}' qa-lifecycle-5h30-container)" = true
+          test "$(docker exec qa-lifecycle-5h30-container cat /data/checkpoint.txt)" = volume-final-5h30
+          echo 'PASS: REAL 5h30 state, Docker engine, running container and named-volume data recovered on fresh runner'
       - name: Verify six distinct REAL checkpoint commits in remote branch
         run: |
           set -Eeuo pipefail
