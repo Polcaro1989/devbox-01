@@ -1,0 +1,42 @@
+name: qa-hourly-checkpoints
+
+on:
+  push:
+    branches:
+      - qa/hourly-checkpoints-20261209
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qa-hourly-checkpoints-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hourly-and-git:
+    if: github.ref == 'refs/heads/qa/hourly-checkpoints-20261209'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout QA only
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install snapshot tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends zstd gnupg
+      - name: Syntax verification
+        run: |
+          for file in scripts/*.sh tests/*.sh; do bash -n "$file"; done
+      - name: Scheduler BDD (hourly, failure isolation, graceful stop)
+        run: bash tests/test-hourly-checkpoints.sh
+      - name: Encrypted Git history and real restoration ATDD
+        run: bash tests/test-hourly-git-roundtrip.sh
+      - name: Existing Git state regression suite
+        run: bash tests/test-git-state.sh
+      - name: Existing stop/deadline/restart regression suite
+        run: |
+          bash tests/test-session-shutdown.sh
+          bash tests/test-auto-restart.sh
