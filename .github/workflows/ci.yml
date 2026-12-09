@@ -3,16 +3,20 @@ name: devbox-ci
 on:
   push:
     branches: [main]
-  pull_request:
-    branches: [main]
   workflow_dispatch:
+    inputs:
+      run_full_validation:
+        description: Execute all regression tests against the selected branch
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   build-and-verify:
-    if: github.event_name != 'workflow_dispatch'
+    if: ${{ github.event_name == 'push' || inputs.run_full_validation == true }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -83,7 +87,7 @@ jobs:
         run: bash tests/test-owned-host-persistence.sh devbox-fullstack:test
 
   server-smoke:
-    if: github.event_name != 'workflow_dispatch'
+    if: ${{ github.event_name == 'push' || inputs.run_full_validation == true }}
     runs-on: ubuntu-latest
     env:
       ACTIONS_SERVER_SMOKE: 1
@@ -138,7 +142,7 @@ jobs:
           echo 'PASS: SSH public-key and root-login configuration verified'
 
   backup-audit:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_full_validation != true && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
