@@ -20,6 +20,17 @@ umask 077
 mkdir -p -m 700 "$control"
 exec 9>"$control/lock"
 flock -w 10 9 || { echo 'Online checkpoint already in progress' >&2; exit 1; }
+# Each Actions runner has a new GITHUB_RUN_ID. A restored home may carry
+# the previous runner's .snar inventory, but its first incremental archive
+# is NOT in the new per-run Release chain. Never reuse that inventory.
+for marker in "$control/run-id" "$control/inventory" "$control/sequence"; do
+  [[ ! -L "$marker" ]] || { echo 'Unsafe online checkpoint metadata symlink' >&2; exit 1; }
+done
+previous_run_id="$(cat "$control/run-id" 2>/dev/null || true)"
+if [[ "$previous_run_id" != "$run_id" ]]; then
+  rm -rf -- "$control/inventory" "$control/inventory.previous"
+  rm -f -- "$control/sequence" "$control/sequence.tmp"
+fi
 seq=0
 [[ ! -f "$control/sequence" ]] || seq="$(cat "$control/sequence")"
 [[ "$seq" =~ ^[0-9]{1,6}$ ]] || { echo 'Corrupt checkpoint sequence' >&2; exit 1; }
@@ -160,5 +171,7 @@ if [[ -d "$control/inventory" ]]; then mv "$control/inventory" "$control/invento
 mv "$inventory" "$control/inventory"
 printf '%s\n' "$seq" > "$control/sequence.tmp"
 mv "$control/sequence.tmp" "$control/sequence"
+printf '%s\n' "$run_id" > "$control/run-id.tmp"
+mv "$control/run-id.tmp" "$control/run-id"
 rm -rf "$control/inventory.previous"
 echo "PASS: online checkpoint #$seq published to $online_branch; Docker and SSH stayed running."
