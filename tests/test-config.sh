@@ -150,7 +150,7 @@ require_literal "$WORKFLOW" 'bash scripts/state-session-loop.sh'
 require_literal "$WORKFLOW" 'sudo install -m 0755 scripts/request-session-stop.sh /usr/local/bin/devbox-stop'
 require_literal "$WORKFLOW" 'printf '\''%s\n'\'' "$GITHUB_RUN_ID" > /tmp/devbox-current-run-id'
 require_literal "$WORKFLOW" 'To stop gracefully, run: devbox-stop'
-require_literal "$WORKFLOW" 'bash scripts/save-git-state.sh'
+require_literal "$WORKFLOW" 'DEVBOX_FINAL_SAVE=1 bash scripts/save-git-state.sh'
 require_literal "$WORKFLOW" '/tmp/devbox-session-ready'
 require_literal "$WORKFLOW" 'touch /tmp/devbox-boot.marker'
 
