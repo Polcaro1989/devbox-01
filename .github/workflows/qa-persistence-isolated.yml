@@ -44,6 +44,8 @@ jobs:
         run: |
           bash tests/test-session-shutdown.sh
           bash tests/test-auto-restart.sh
+      - name: Verify planned five-hour deadline accelerated to three seconds, final save and automatic restart dispatch
+        run: bash tests/test-deadline-snapshot-restart.sh
       - name: Verify engine save/restore and failed-quiesce regression
         run: bash tests/test-docker-engine-state.sh
       - name: Verify real MySQL/PostgreSQL/Redis registered-volume restoration
