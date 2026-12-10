@@ -1,6 +1,7 @@
 name: devbox-ci
 
 on:
+  workflow_call:
   push:
     branches: [main]
   workflow_dispatch:
@@ -29,6 +30,9 @@ jobs:
 
       - name: GitHub clone authentication regression
         run: bash tests/test-github-git-auth.sh
+
+      - name: PR enforcement regression contract
+        run: bash tests/test-pr-validation-contract.sh
 
       - name: Persistent machine identity regression
         run: bash tests/test-machine-identity.sh

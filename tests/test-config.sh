@@ -25,7 +25,7 @@ validate_workflows() (
   local workflow
   for workflow in "$1"/*.yml "$1"/*.yaml; do
     case "${workflow##*/}" in
-      actions-desktop.yml|ci.yml) ;;
+      actions-desktop.yml|ci.yml|pr-validation.yml) ;;
       *) return 1 ;;
     esac
     if grep -Eiq 'actions/upload-artifact|backup-export|export secrets' "$workflow"; then
