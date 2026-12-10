@@ -1,0 +1,33 @@
+name: devbox-pr-validation
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  trust-gate:
+    name: Trusted source gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Reject fork PRs before checking out or executing any code
+        shell: bash
+        env:
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+        run: |
+          if [[ "$PR_HEAD_REPO" != "$BASE_REPO" ]]; then
+            echo '::error::External fork PRs are not eligible for automatic code execution.'
+            exit 1
+          fi
+          echo 'PASS: PR source belongs to the same repository.'
+
+  verified-ci:
+    name: Full regression
+    needs: trust-gate
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
