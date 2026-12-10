@@ -5,7 +5,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/scripts" "$tmp/releases" "$tmp/wp" "$tmp/dotnet" "$tmp/python"
-cp "$root/scripts/"{state-common.sh,save-git-state.sh,restore-git-state.sh,state-excludes.txt,incremental_archive.py,docker-engine-state.sh,docker-project-state.py,system-delta-state.sh} "$tmp/scripts/"
+cp "$root/scripts/"{state-common.sh,save-git-state.sh,archive-persistent-root.sh,restore-git-state.sh,state-excludes.txt,incremental_archive.py,docker-engine-state.sh,docker-project-state.py,system-delta-state.sh} "$tmp/scripts/"
 cat >> "$tmp/scripts/state-common.sh" <<'MOCK'
 state_has_gh_api() { return 0; }
 MOCK

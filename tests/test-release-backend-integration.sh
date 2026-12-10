@@ -5,7 +5,7 @@ tmp="$(mktemp -d /tmp/qa-release-fallback.XXXXXX)"
 trap 'rm -rf "$tmp"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 mkdir -p "$tmp/scripts" "$tmp/release-store" "$tmp/home-a" "$tmp/home-b"
-cp "$root/scripts/"{state-common.sh,save-git-state.sh,restore-git-state.sh,state-excludes.txt,system-delta-state.sh,docker-engine-state.sh,docker-project-state.py} "$tmp/scripts/"
+cp "$root/scripts/"{state-common.sh,save-git-state.sh,archive-persistent-root.sh,restore-git-state.sh,state-excludes.txt,system-delta-state.sh,docker-engine-state.sh,docker-project-state.py} "$tmp/scripts/"
 
 # Deliberately fake only the GitHub Releases network/storage adapter.
 # Production Bash save/restore scripts and archive/encryption remain unchanged.
