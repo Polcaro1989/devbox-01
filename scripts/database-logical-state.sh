@@ -49,7 +49,9 @@ while IFS='|' read -r id image; do
         exit 1
       fi
       kind=postgres ;;
-    *) continue ;;
+    *redis*|*mongo*|*elastic*|*couch*)
+      echo "Unsupported transactional backup engine ($image); preserving previous verified logical backup." >&2
+      exit 1 ;;    *) continue ;;
   esac
   [[ -s "$stage/$file" ]] || { echo "Empty SQL export from $id" >&2; exit 1; }
   checksum="$(sha256sum "$stage/$file" | cut -d ' ' -f1)"

@@ -39,3 +39,18 @@ if bash scripts/database-logical-state.sh capture "$work/unsafe"; then
   exit 1
 fi
 echo 'PASS: logical SQL exports, atomic failure and symlink refusal'
+# Known databases without an implemented logical strategy must fail closed.
+cat > "$work/bin/docker" <<'MOCK_UNSUPPORTED'
+#!/usr/bin/env bash
+set -euo pipefail
+case "$1" in
+  ps) printf 'c789|redis:7\n' ;;
+  *) exit 71 ;;
+esac
+MOCK_UNSUPPORTED
+chmod +x "$work/bin/docker"
+if bash scripts/database-logical-state.sh capture "$work/state"; then
+  echo 'FAIL: unsupported transactional engine was silently accepted' >&2
+  exit 1
+fi
+echo 'PASS: unsupported transactional engines fail closed'
