@@ -86,6 +86,7 @@ jobs:
           bash tests/test-docker-fail-closed.sh
           bash tests/test-docker-cow-hot.sh
           bash tests/test-docker-dedup.sh
+          bash tests/test-database-logical-state.sh
           bash tests/test-docker-project-state.sh
           bash tests/test-docker-databases.sh
 
@@ -94,6 +95,8 @@ jobs:
           DEVBOX_SSH_PASSWORD: ci-only-placeholder-not-a-real-secret
         run: docker compose config >/dev/null
 
+      - name: Real MySQL/PostgreSQL online SQL export and isolated import
+        run: bash tests/test-real-sql-docker.sh
       - name: Build image
         run: docker build -t devbox-fullstack:test .
 
