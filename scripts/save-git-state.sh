@@ -119,11 +119,17 @@ if (( incremental_mode )) && [[ "${DEVBOX_INCREMENTAL_RELEASE_ROTATION:-0}" == 1
   rotating_mode=1
 fi
 
+archive_privileged_read="${DEVBOX_ARCHIVE_PRIVILEGED_READ:-0}"
+if [[ "$PERSIST_ROOT" == "/home/runner" ]]; then
+  archive_privileged_read=1
+fi
+
 if (( incremental_mode )); then
   archive="$work_dir/snapshot.tar"
   echo 'Creating exact multi-project tar for content-addressed publication ...'
   phase_started=$SECONDS
-  tar --sort=name -cpf "$archive" --anchored --exclude-from="$EXCLUDES_FILE" -C "$PERSIST_ROOT" .
+  DEVBOX_ARCHIVE_PRIVILEGED_READ="$archive_privileged_read" \
+    bash "$SCRIPT_DIR/archive-persistent-root.sh" plain "$PERSIST_ROOT" "$EXCLUDES_FILE" "$archive" "$ZSTD_LEVEL"
   content_hash="$(sha256sum "$archive" | awk '{print $1}')"
   tar -tf "$archive" >/dev/null
   echo "METRIC: incremental source archive seconds=$((SECONDS - phase_started))"
@@ -211,9 +217,8 @@ mkdir -p "$publish_dir"
 echo "Creating persistent-state archive from $PERSIST_ROOT ..."
 echo "METRIC: snapshot compression level=$ZSTD_LEVEL"
 compress_started=$SECONDS
-tar -I "zstd -T0 -$ZSTD_LEVEL" -cpf "$archive" \
-  --anchored --exclude-from="$EXCLUDES_FILE" \
-  -C "$PERSIST_ROOT" .
+DEVBOX_ARCHIVE_PRIVILEGED_READ="$archive_privileged_read" \
+  bash "$SCRIPT_DIR/archive-persistent-root.sh" zstd "$PERSIST_ROOT" "$EXCLUDES_FILE" "$archive" "$ZSTD_LEVEL"
 
 content_hash="$(sha256sum "$archive" | awk '{print $1}')"
 printf '%s  snapshot.tar.zst\n' "$content_hash" > "$publish_dir/content.sha256"
