@@ -59,9 +59,9 @@ for file in \
   scripts/verify-toolchain.sh scripts/install-host.sh \
   scripts/setup-actions-toolchain.sh scripts/cleanup-runner.sh scripts/configure-github-git.sh scripts/start-actions-server.sh \
   scripts/machine-identity.sh scripts/connect-tailscale.sh scripts/stop-tailscale.sh scripts/request-session-stop.sh \
-  scripts/state-common.sh scripts/save-git-state.sh scripts/restore-git-state.sh \
+  scripts/state-common.sh scripts/save-git-state.sh scripts/restore-git-state.sh scripts/archive-persistent-root.sh \
   scripts/state-session-loop.sh scripts/state-excludes.txt scripts/docker-engine-state.sh scripts/system-delta-state.sh \
-  tests/test-git-state.sh tests/test-docker-engine-state.sh tests/test-system-delta-state.sh tests/test-machine-identity.sh \
+  tests/test-git-state.sh tests/test-archive-persistent-root.sh tests/test-docker-engine-state.sh tests/test-system-delta-state.sh tests/test-machine-identity.sh \
   .github/workflows/actions-desktop.yml .github/workflows/ci.yml \
   .env.example .gitignore .dockerignore; do
   require_file "$file"
@@ -389,7 +389,13 @@ for forbidden in node_modules dist .venv; do
     fail "project state must remain persistent: $forbidden"
   fi
 done
-require_literal "$STATE_SAVE" '--anchored --exclude-from="$EXCLUDES_FILE"'
+STATE_ARCHIVE=scripts/archive-persistent-root.sh
+require_literal "$STATE_ARCHIVE" '--anchored --exclude-from="$excludes_file"'
+require_literal "$STATE_ARCHIVE" 'DEVBOX_ARCHIVE_PRIVILEGED_READ'
+require_literal "$STATE_ARCHIVE" 'sudo -n "${tar_cmd[@]}"'
+require_literal "$STATE_SAVE" 'archive-persistent-root.sh" plain'
+require_literal "$STATE_SAVE" 'archive-persistent-root.sh" zstd'
+require_literal "$STATE_SAVE" 'archive_privileged_read=1'
 require_literal "$STATE_SAVE" 'docker_capture_mode=save'
 require_literal "$STATE_SAVE" 'docker-engine-state.sh" "$docker_capture_mode"'
 require_literal "$STATE_SAVE" 'DEVBOX_DOCKER_HOT_SNAPSHOT'

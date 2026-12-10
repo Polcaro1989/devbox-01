@@ -6,7 +6,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 fail(){ echo "FAIL: $*" >&2; exit 1; }
 mkdir -p "$tmp/scripts" "$tmp/release-store" "$tmp/user"
-cp "$root/scripts/"{state-common.sh,save-git-state.sh,restore-git-state.sh,state-excludes.txt,system-delta-state.sh,docker-engine-state.sh,docker-project-state.py} "$tmp/scripts/"
+cp "$root/scripts/"{state-common.sh,save-git-state.sh,archive-persistent-root.sh,restore-git-state.sh,state-excludes.txt,system-delta-state.sh,docker-engine-state.sh,docker-project-state.py} "$tmp/scripts/"
 cat >> "$tmp/scripts/state-common.sh" <<'OVERRIDE'
 state_has_gh_api() { return 0; }
 OVERRIDE

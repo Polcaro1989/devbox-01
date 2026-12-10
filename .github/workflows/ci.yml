@@ -82,6 +82,7 @@ jobs:
 
       - name: Docker persistence regression
         run: |
+          bash tests/test-archive-persistent-root.sh
           bash tests/test-docker-engine-state.sh
           bash tests/test-docker-fail-closed.sh
           bash tests/test-docker-cow-hot.sh
