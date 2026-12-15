@@ -169,11 +169,18 @@ if (( incremental_mode )) && [[ "${DEVBOX_INCREMENTAL_RELEASE_ROTATION:-0}" == 1
   rotating_mode=1
 fi
 
+extra_tar_excludes=()
+if [[ "${DEVBOX_FINAL_SAVE:-0}" != 1 ]]; then
+  # tailscaled runs as root with 0600 files during live periodic checkpoints;
+  # stop-tailscale.sh stops and chowns this directory before DEVBOX_FINAL_SAVE=1.
+  extra_tar_excludes+=(--exclude='./.devbox-identities/*/tailscale')
+fi
+
 if (( incremental_mode )); then
   archive="$work_dir/snapshot.tar"
   echo 'Creating exact multi-project tar for content-addressed publication ...'
   phase_started=$SECONDS
-  tar --sort=name --format=posix --sparse --sparse-version=0.0 --pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime --acls --xattrs --numeric-owner -cpf "$archive" --anchored --exclude-from="$EXCLUDES_FILE" -C "$PERSIST_ROOT" .
+  tar --sort=name --format=posix --sparse --sparse-version=0.0 --pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime --acls --xattrs --numeric-owner -cpf "$archive" --anchored --exclude-from="$EXCLUDES_FILE" "${extra_tar_excludes[@]}" -C "$PERSIST_ROOT" .
   content_hash="$(sha256sum "$archive" | awk '{print $1}')"
   tar -tf "$archive" >/dev/null
   echo "METRIC: incremental source archive seconds=$((SECONDS - phase_started))"
@@ -267,7 +274,7 @@ echo "Creating persistent-state archive from $PERSIST_ROOT ..."
 echo "METRIC: snapshot compression level=$ZSTD_LEVEL"
 compress_started=$SECONDS
 tar -I "zstd -T0 -$ZSTD_LEVEL" -cpf "$archive" \
-  --anchored --exclude-from="$EXCLUDES_FILE" \
+  --anchored --exclude-from="$EXCLUDES_FILE" "${extra_tar_excludes[@]}" \
   -C "$PERSIST_ROOT" .
 
 content_hash="$(sha256sum "$archive" | awk '{print $1}')"
