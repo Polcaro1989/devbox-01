@@ -105,19 +105,25 @@ fi
 
 TAILSCALE_IP="$(tailscale ip -4 | head -n1)"
 [[ "$TAILSCALE_IP" =~ ^100\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
-  echo "Tailscale did not provide the expected IPv4 address: $TAILSCALE_IP" >&2
+  echo "Tailscale did not provide a valid private IPv4 address." >&2
   exit 1
 }
+if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
+  echo "::add-mask::$TAILSCALE_IP"
+fi
 
 if [[ -f "$EXPECTED_IP_FILE" ]]; then
   previous_ip="$(tr -d '[:space:]' < "$EXPECTED_IP_FILE")"
+  if [[ -n "${GITHUB_ACTIONS:-}" && -n "$previous_ip" ]]; then
+    echo "::add-mask::$previous_ip"
+  fi
   if [[ -n "$previous_ip" && "$previous_ip" != "$TAILSCALE_IP" ]]; then
     if (( registration_repaired == 1 )); then
-      echo "Persistent Tailscale registration was repaired; accepting control-plane IPv4 rotation: $previous_ip -> $TAILSCALE_IP"
+      echo "Persistent Tailscale registration was repaired; accepting control-plane IPv4 rotation."
     elif [[ "${DEVBOX_ALLOW_TAILSCALE_IP_CHANGE:-0}" == "1" ]]; then
-      echo "Explicitly accepting Tailscale IPv4 rotation: $previous_ip -> $TAILSCALE_IP"
+      echo "Explicitly accepting Tailscale IPv4 rotation."
     else
-      echo "Persistent Tailscale identity changed IP unexpectedly without re-registration: $previous_ip -> $TAILSCALE_IP" >&2
+      echo "Persistent Tailscale identity changed IP unexpectedly without re-registration." >&2
       exit 1
     fi
   fi
@@ -128,4 +134,4 @@ if [[ -n "${GITHUB_ENV:-}" ]]; then
   printf 'TAILSCALE_IP=%s\n' "$TAILSCALE_IP" >> "$GITHUB_ENV"
 fi
 
-echo "Persistent Tailscale identity ready: $DEVBOX_NAME -> $TAILSCALE_IP"
+echo "Persistent Tailscale identity ready: $DEVBOX_NAME (private IP masked)"

@@ -109,6 +109,10 @@ fi
 if grep -Fiq 'macintosh' "$WORKFLOW"; then
   fail 'Actions Server workflow must not hardcode a local username'
 fi
+if grep -Fq 'Tailscale IPv4: $TAILSCALE_IP' "$WORKFLOW"; then
+  fail 'Actions Server workflow must not print raw Tailscale IPv4 to public logs'
+fi
+require_literal scripts/connect-tailscale.sh '::add-mask::$TAILSCALE_IP'
 require_literal "$WORKFLOW" 'DEVBOX_STATE_BACKEND: release'
 require_literal "$WORKFLOW" "DEVBOX_STATE_COMMIT_RELEASE_POINTER: '1'"
 require_literal "$WORKFLOW" "DEVBOX_CHECKPOINT_ENABLED: '1'"

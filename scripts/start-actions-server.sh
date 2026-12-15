@@ -63,6 +63,9 @@ if [[ -z "$TAILSCALE_IP" ]]; then
   echo 'Tailscale did not provide an IPv4 address' >&2
   exit 1
 fi
+if [[ -n "${GITHUB_ACTIONS:-}" && "$TAILSCALE_IP" != "127.0.0.1" ]]; then
+  echo "::add-mask::$TAILSCALE_IP"
+fi
 
 SSHD_CONFIG="$RUNTIME_DIR/sshd_config"
 SSHD_LOG="$RUNTIME_DIR/sshd.log"
@@ -110,7 +113,7 @@ if ! kill -0 "$sshd_process" 2>/dev/null; then
 fi
 
 if ! timeout 2 bash -c "exec 3<>/dev/tcp/${TAILSCALE_IP}/${SSH_PORT}; exec 3>&-" 2>/dev/null; then
-  echo "SSH server is not listening on ${TAILSCALE_IP}:${SSH_PORT}" >&2
+  echo "SSH server is not listening on private Tailscale interface port ${SSH_PORT}" >&2
   tail -n 120 "$SSHD_LOG" >&2 || true
   exit 1
 fi
@@ -127,14 +130,14 @@ fi
 {
   echo '## Actions Server ready'
   echo
-  echo "- SSH: ssh -p $SSH_PORT runner@$TAILSCALE_IP"
+  echo "- SSH: ssh -p $SSH_PORT ${DEVBOX_NAME:-devbox-01}"
   echo '- Username: runner'
   echo '- Password: repository secret DESKTOP_PASSWORD (not printed)'
   echo '- Public key: configured when DEVBOX_SSH_PUBLIC_KEY is set'
-  echo '- Network: private Tailscale address only'
+  echo '- Network: private Tailscale address only (masked in public logs)'
 } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
-echo "Actions Server ready: ssh -p $SSH_PORT runner@$TAILSCALE_IP"
+echo "Actions Server ready: ssh -p $SSH_PORT ${DEVBOX_NAME:-devbox-01}"
 echo 'Username: runner'
 echo 'Password: use the repository secret DESKTOP_PASSWORD (not printed)'
 if [[ -n "${DEVBOX_SSH_PUBLIC_KEY:-}" ]]; then

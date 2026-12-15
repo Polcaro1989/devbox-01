@@ -172,8 +172,11 @@ jobs:
           printf '%s\n' "${DEVBOX_CORRELATION_ID:-}" > /tmp/devbox-current-correlation-id
           rm -f "/tmp/devbox-stop-requested-$GITHUB_RUN_ID" "/tmp/devbox-session-end-reason-$GITHUB_RUN_ID"
           rm -f /tmp/devbox-stop-requested /tmp/devbox-session-end-reason
+          if [[ -n "${TAILSCALE_IP:-}" ]]; then
+            echo "::add-mask::$TAILSCALE_IP"
+          fi
           echo "SSH: ssh $DEVBOX_NAME"
-          echo "Tailscale IPv4: $TAILSCALE_IP"
+          echo 'Tailscale IPv4: private network only (masked in public logs).'
           echo 'Username: runner'
           echo 'Password: use the existing DESKTOP_PASSWORD repository secret.'
           echo "Persistent identity root: $DEVBOX_IDENTITY_ROOT"
