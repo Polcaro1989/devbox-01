@@ -1,6 +1,0 @@
-.git
-.github
-.env
-workspace
-*.log
-docs

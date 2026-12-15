@@ -8,20 +8,36 @@ source "$SCRIPT_DIR/state-common.sh"
 PERSIST_ROOT="${PERSIST_ROOT:-/home/runner}"
 persisted_active_services=()
 AUDIT_ONLY=0
+AUDIT_MODE="${DEVBOX_AUDIT_MODE:-full}"
 case "${1:-}" in
   "") ;;
   --audit) AUDIT_ONLY=1 ;;
+  --audit-full) AUDIT_ONLY=1; AUDIT_MODE=full ;;
   *) echo "Unknown restore option" >&2; exit 2 ;;
 esac
 
 state_require_env
 state_require_commands
 
-work_dir="$(mktemp -d /tmp/devbox-state-restore.XXXXXX)"
+tmp_base=/var/tmp
+[[ -d "$tmp_base" && -w "$tmp_base" ]] || tmp_base=/tmp
+work_dir="$(mktemp -d "$tmp_base/devbox-state-restore.XXXXXX")"
+export TMPDIR="$work_dir"
 cleanup() {
   rm -rf "$work_dir"
 }
 trap cleanup EXIT
+
+record_base_commit() {
+  local val="$1"
+  (( ! AUDIT_ONLY )) || return 0
+  [[ -n "${DEVBOX_BASE_COMMIT_FILE:-}" ]] || return 0
+  local tmp_base_file="${DEVBOX_BASE_COMMIT_FILE}.tmp.$$"
+  mkdir -p "$(dirname "$DEVBOX_BASE_COMMIT_FILE")"
+  umask 077
+  printf '%s\n' "$val" > "$tmp_base_file"
+  mv -f "$tmp_base_file" "$DEVBOX_BASE_COMMIT_FILE"
+}
 
 export GNUPGHOME="$work_dir/gnupg"
 mkdir -m 700 "$GNUPGHOME"
@@ -66,10 +82,33 @@ if [[ "$STATE_BACKEND" == "git" || "${DEVBOX_STATE_COMMIT_RELEASE_POINTER:-0}" =
         echo 'Invalid immutable Release pointer in state branch.' >&2
         exit 1
       fi
+      fetched_commit="$(git -C "$pointer_repo" rev-parse FETCH_HEAD)"
+      if [[ -n "${DEVBOX_EXPECT_COMMIT:-}" && "$fetched_commit" != "$DEVBOX_EXPECT_COMMIT" ]]; then
+        echo "Expected remote commit ${DEVBOX_EXPECT_COMMIT} but found ${fetched_commit}." >&2
+        exit 1
+      fi
+      if [[ -n "${DEVBOX_EXPECT_TAG:-}" && "$pointer_tag" != "$DEVBOX_EXPECT_TAG" ]]; then
+        echo "Expected release tag ${DEVBOX_EXPECT_TAG} but found ${pointer_tag}." >&2
+        exit 1
+      fi
+      if [[ -n "${DEVBOX_EXPECT_GENERATION:-}" && "$pointer_generation" != "$DEVBOX_EXPECT_GENERATION" ]]; then
+        echo "Expected generation ${DEVBOX_EXPECT_GENERATION} but found ${pointer_generation}." >&2
+        exit 1
+      fi
+      if [[ -n "${DEVBOX_EXPECT_CONTENT_SHA256:-}" && "$pointer_content_hash" != "$DEVBOX_EXPECT_CONTENT_SHA256" ]]; then
+        echo "Expected content SHA-256 ${DEVBOX_EXPECT_CONTENT_SHA256} but found ${pointer_content_hash}." >&2
+        exit 1
+      fi
       state_has_gh_api || {
         echo 'Release pointer requires authorized remote asset access.' >&2
         exit 1
       }
+      if (( AUDIT_ONLY )) && [[ "$AUDIT_MODE" == "verified" && "$pointer_format" == 'format=devbox-rotating-pointer-v1' ]]; then
+        DEVBOX_EXPECT_CONTENT_SHA256="$pointer_content_hash" state_release_helper rotating-audit-verified . "$pointer_generation" "$pointer_tag" >/dev/null
+        printf "PASS: verified incremental audit; generation=%s; content_sha256=%s; snapshot_commit=git-pointer:%s\n" \
+          "$pointer_generation" "$pointer_content_hash" "$fetched_commit"
+        exit 0
+      fi
       if [[ "$pointer_format" == 'format=devbox-rotating-pointer-v1' ]]; then
         state_fetch_rotating_to_dir "$payload_dir" "$pointer_tag" "$pointer_generation"
         snapshot_is_incremental=1
@@ -80,7 +119,8 @@ if [[ "$STATE_BACKEND" == "git" || "${DEVBOX_STATE_COMMIT_RELEASE_POINTER:-0}" =
         state_fetch_release_to_dir "$payload_dir" "$pointer_generation"
       fi
       loaded_from_release=1
-      snapshot_commit="git-pointer:$(git -C "$pointer_repo" rev-parse FETCH_HEAD)"
+      snapshot_commit="git-pointer:${fetched_commit}"
+      base_commit_to_record="$fetched_commit"
     fi
   else
     probe_status=$?
@@ -116,6 +156,7 @@ if (( loaded_from_release == 0 )); then
         exit 1
       fi
       echo 'No persistent state branch or release found; starting with a fresh user state.'
+      record_base_commit 'EMPTY'
       exit 0
     fi
     exit "$status"
@@ -131,6 +172,11 @@ if (( loaded_from_release == 0 )); then
   # the entire checkout (including its object database) into a second directory.
   payload_dir="$repo_dir"
   snapshot_commit="$(git -C "$repo_dir" rev-parse HEAD)"
+  base_commit_to_record="$snapshot_commit"
+  if [[ -n "${DEVBOX_EXPECT_COMMIT:-}" && "$snapshot_commit" != "$DEVBOX_EXPECT_COMMIT" ]]; then
+    echo "Expected remote commit ${DEVBOX_EXPECT_COMMIT} but found ${snapshot_commit}." >&2
+    exit 1
+  fi
 fi
 
 if (( snapshot_is_incremental )); then
@@ -201,11 +247,17 @@ else
   exit 1
 fi
 
+if (( $(id -u) == 0 )); then
+  tar_xattr_args=(--acls --xattrs --xattrs-include='*' --numeric-owner)
+else
+  tar_xattr_args=(--xattrs --xattrs-include='user.*' --numeric-owner)
+fi
+
 if (( AUDIT_ONLY )); then
   # Never extract into the real home, execute snapshot contents, or publish files.
   audit_root="$work_dir/audit"
   mkdir -m 700 "$audit_root"
-  if ! tar "${archive_options[@]}" -xpf "$archive" -C "$audit_root" >/dev/null 2>&1; then
+  if ! tar "${archive_options[@]}" -xpf "$archive" "${tar_xattr_args[@]}" -C "$audit_root" >/dev/null; then
     echo "Audit failed: isolated extraction failed." >&2; exit 1
   fi
   if ! tar "${archive_options[@]}" --compare -f "$archive" -C "$audit_root" >/dev/null 2>&1; then
@@ -217,7 +269,12 @@ if (( AUDIT_ONLY )); then
 fi
 
 mkdir -p "$PERSIST_ROOT"
-tar "${archive_options[@]}" -xpf "$archive" -C "$PERSIST_ROOT"
+tar "${archive_options[@]}" -xpf "$archive" "${tar_xattr_args[@]}" -C "$PERSIST_ROOT"
+if [[ "${DEVBOX_VERIFY_RESTORE:-0}" == 1 ]]; then
+  echo 'Verificando arquivos restaurados antes de iniciar Docker...'
+  tar "${archive_options[@]}" --compare -f "$archive" -C "$PERSIST_ROOT"
+  echo 'PASS: arquivos restaurados correspondem ao snapshot verificado.'
+fi
 
 if [[ "$PERSIST_ROOT" == "/home/runner" ]]; then
   chmod u+rwx /home/runner
@@ -280,5 +337,9 @@ fi
 
 # Remove stale remote-IDE runtime locks while preserving the installed server, extensions and data.
 rm -f "$PERSIST_ROOT/.antigravity-ide-server"/.*.pid "$PERSIST_ROOT/.antigravity-ide-server"/.*.token "$PERSIST_ROOT/.antigravity-ide-server"/.*.log "$PERSIST_ROOT/.antigravity-ide-server/.installation_lock" 2>/dev/null || true
+
+if [[ -n "${base_commit_to_record:-}" ]]; then
+  record_base_commit "$base_commit_to_record"
+fi
 
 echo 'Persistent machine state restored successfully.'

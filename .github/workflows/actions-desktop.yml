@@ -1,4 +1,5 @@
 name: Actions Server
+run-name: Actions Server [${{ inputs.devbox_name || 'devbox-01' }} | ${{ inputs.state_branch }} | ${{ inputs.correlation_id || github.run_id }}]
 
 on:
   workflow_dispatch:
@@ -11,7 +12,11 @@ on:
       state_branch:
         description: Dedicated persistent-state branch for this devbox/profile
         required: true
-        default: container_wordpress_2027
+        type: string
+      correlation_id:
+        description: Optional client correlation token for exact run matching
+        required: false
+        default: ''
         type: string
       session_seconds:
         description: Active session length in seconds; use 5 for short smoke validation
@@ -53,10 +58,13 @@ jobs:
       DEVBOX_STATE_TOKEN: ${{ secrets.DEVBOX_STATE_TOKEN }}
       DEVBOX_GIT_TOKEN: ${{ secrets.DEVBOX_GIT_TOKEN }}
       DEVBOX_STATE_PASSWORD: ${{ secrets.DEVBOX_STATE_PASSWORD }}
-      DEVBOX_STATE_BRANCH: ${{ inputs.state_branch || 'container_wordpress_2027' }}
+      DEVBOX_STATE_BRANCH: ${{ inputs.state_branch }}
+      DEVBOX_CORRELATION_ID: ${{ inputs.correlation_id }}
+      DEVBOX_BASE_COMMIT_FILE: /tmp/devbox-base-commit
+      DEVBOX_LOCK_WAIT_SECONDS: '1200'
       DEVBOX_STATE_BACKEND: release
       DEVBOX_STATE_COMMIT_RELEASE_POINTER: '1'
-      DEVBOX_STATE_RELEASE_TAG: devbox-state-${{ inputs.devbox_name || 'devbox-01' }}-${{ inputs.state_branch || 'container_wordpress_2027' }}
+      DEVBOX_STATE_RELEASE_TAG: devbox-state-${{ inputs.devbox_name || 'devbox-01' }}-${{ inputs.state_branch }}
       DEVBOX_INCREMENTAL_BACKEND: '1'
       DEVBOX_INCREMENTAL_RELEASE_ROTATION: '1'
       DEVBOX_DOCKER_HOT_SNAPSHOT: '1'
@@ -91,7 +99,13 @@ jobs:
           test -n "${DEVBOX_STATE_PASSWORD:-}" || { echo '::error::DEVBOX_STATE_PASSWORD is required.'; exit 1; }
           (( ${#DEVBOX_STATE_PASSWORD} >= 24 )) || { echo '::error::DEVBOX_STATE_PASSWORD must contain at least 24 characters.'; exit 1; }
           [[ "$DEVBOX_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,62}$ ]] || { echo '::error::Invalid DEVBOX_NAME.'; exit 1; }
+          [[ -n "${DEVBOX_STATE_BRANCH:-}" ]] || { echo '::error::DEVBOX_STATE_BRANCH is required.'; exit 1; }
+          [[ "${DEVBOX_STATE_BRANCH,,}" != 'main' && "${DEVBOX_STATE_BRANCH,,}" != 'master' ]] || { echo '::error::Invalid DEVBOX_STATE_BRANCH.'; exit 1; }
+          [[ "$DEVBOX_STATE_BRANCH" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ ]] || { echo '::error::Invalid DEVBOX_STATE_BRANCH.'; exit 1; }
           git check-ref-format --branch "$DEVBOX_STATE_BRANCH" >/dev/null || { echo '::error::Invalid DEVBOX_STATE_BRANCH.'; exit 1; }
+          if [[ -n "${DEVBOX_CORRELATION_ID:-}" ]]; then
+            [[ "$DEVBOX_CORRELATION_ID" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || { echo '::error::Invalid DEVBOX_CORRELATION_ID.'; exit 1; }
+          fi
           echo "::add-mask::$SSH_PASSWORD"
           echo "::add-mask::$TAILSCALE_AUTHKEY"
           echo "::add-mask::$DEVBOX_STATE_TOKEN"
@@ -114,6 +128,19 @@ jobs:
 
       - name: Prepare non-disruptive Docker snapshot filesystem
         run: bash scripts/docker-cow-state.sh prepare
+
+      - name: Prepare WSL-compatible workspace mount
+        env:
+          WSL_CONTAINERS_DIR: ${{ vars.DEVBOX_WSL_CONTAINERS_DIR }}
+        run: |
+          if [[ -n "${WSL_CONTAINERS_DIR:-}" ]]; then
+            [[ "$WSL_CONTAINERS_DIR" = /* && "$WSL_CONTAINERS_DIR" != *'/../'* && "$WSL_CONTAINERS_DIR" != *'/./'* ]] || {
+              echo '::error::Invalid DEVBOX_WSL_CONTAINERS_DIR.'
+              exit 1
+            }
+            sudo mkdir -p "$WSL_CONTAINERS_DIR/$DEVBOX_STATE_BRANCH"
+            sudo mount --bind /home/runner "$WSL_CONTAINERS_DIR/$DEVBOX_STATE_BRANCH"
+          fi
 
       - name: Restore persistent user state
         run: bash scripts/restore-git-state.sh
@@ -141,6 +168,8 @@ jobs:
           echo "DEVBOX_SESSION_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
           sudo install -m 0755 scripts/request-session-stop.sh /usr/local/bin/devbox-stop
           printf '%s\n' "$GITHUB_RUN_ID" > /tmp/devbox-current-run-id
+          printf '%s\n' "$DEVBOX_STATE_BRANCH" > /tmp/devbox-current-branch
+          printf '%s\n' "${DEVBOX_CORRELATION_ID:-}" > /tmp/devbox-current-correlation-id
           rm -f "/tmp/devbox-stop-requested-$GITHUB_RUN_ID" "/tmp/devbox-session-end-reason-$GITHUB_RUN_ID"
           rm -f /tmp/devbox-stop-requested /tmp/devbox-session-end-reason
           echo "SSH: ssh $DEVBOX_NAME"
@@ -167,12 +196,43 @@ jobs:
           fi
 
       - name: Final persistent state save
+        id: final_save
         if: always()
         run: |
           if [[ -f /tmp/devbox-session-ready ]]; then
-            DEVBOX_FINAL_SAVE=1 bash scripts/save-git-state.sh
+            rm -f /tmp/devbox-final-save-receipt.json
+            DEVBOX_SAVE_RECEIPT_FILE=/tmp/devbox-final-save-receipt.json DEVBOX_FINAL_SAVE=1 bash scripts/save-git-state.sh
           else
             echo 'Session never became ready; refusing to overwrite the previous persistent state.'
+          fi
+
+      - name: Audit final persistent state
+        id: final_audit
+        if: ${{ always() && steps.final_save.outcome == 'success' }}
+        run: |
+          if [[ -f /tmp/devbox-session-ready ]]; then
+            test -f /tmp/devbox-final-save-receipt.json || { echo 'Final save receipt is missing.' >&2; exit 1; }
+            eval "$(
+              python3 - /tmp/devbox-final-save-receipt.json "$DEVBOX_STATE_BRANCH" <<'PY'
+import json, shlex, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+if data.get("branch") != sys.argv[2]:
+    raise SystemExit("Receipt branch mismatch")
+for k, env_name in (
+    ("commit", "DEVBOX_EXPECT_COMMIT"),
+    ("release_tag", "DEVBOX_EXPECT_TAG"),
+    ("generation", "DEVBOX_EXPECT_GENERATION"),
+    ("content_sha256", "DEVBOX_EXPECT_CONTENT_SHA256"),
+):
+    val = str(data.get(k) or "")
+    if not val:
+        raise SystemExit(f"Missing receipt field: {k}")
+    print(f"export {env_name}={shlex.quote(val)}")
+PY
+            )"
+            DEVBOX_AUDIT_MODE=verified bash scripts/restore-git-state.sh --audit
+          else
+            echo 'Session never became ready; skipping final audit.'
           fi
 
       - name: Restart automatically after planned deadline

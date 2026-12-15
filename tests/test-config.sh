@@ -55,16 +55,21 @@ validate_workflows() (
 validate_workflows .github/workflows || fail 'unexpected workflow or unreviewed artifact publication'
 
 for file in \
-  Dockerfile docker-compose.yml entrypoint.sh \
-  scripts/verify-toolchain.sh scripts/install-host.sh \
-  scripts/setup-actions-toolchain.sh scripts/cleanup-runner.sh scripts/configure-github-git.sh scripts/start-actions-server.sh \
+  scripts/cleanup-runner.sh scripts/configure-github-git.sh scripts/start-actions-server.sh \
   scripts/machine-identity.sh scripts/connect-tailscale.sh scripts/stop-tailscale.sh scripts/request-session-stop.sh \
   scripts/state-common.sh scripts/save-git-state.sh scripts/restore-git-state.sh \
   scripts/state-session-loop.sh scripts/state-excludes.txt scripts/docker-engine-state.sh scripts/system-delta-state.sh \
   tests/test-git-state.sh tests/test-docker-engine-state.sh tests/test-system-delta-state.sh tests/test-machine-identity.sh \
+  tests/test_ported_persistence_units.py \
   .github/workflows/actions-desktop.yml .github/workflows/ci.yml \
-  .env.example .gitignore .dockerignore; do
+  .gitignore; do
   require_file "$file"
+done
+
+for removed in Dockerfile docker-compose.yml compose.persistence.yml entrypoint.sh scripts/install-host.sh scripts/setup-actions-toolchain.sh; do
+  if [[ -e "$removed" ]]; then
+    fail "legacy unused artifact must stay removed: $removed"
+  fi
 done
 
 if [[ -e scripts/start-actions-desktop.sh ]]; then
@@ -74,33 +79,7 @@ if [[ -e .devcontainer/devcontainer.json ]]; then
   fail 'Codespaces configuration must not exist in the final Actions Server implementation'
 fi
 
-require_literal docker-compose.yml 'restart: unless-stopped'
-require_literal docker-compose.yml '${DEVBOX_SSH_PASSWORD:?'
-require_literal docker-compose.yml '${SSH_PORT:-2222}:22'
-require_literal docker-compose.yml '${WORKSPACE_PATH:-./workspace}:/workspace'
-require_literal docker-compose.yml '/var/lib/devbox-ssh'
-
 require_literal .gitignore '.env'
-require_literal Dockerfile 'openssh-server'
-require_literal Dockerfile 'PasswordAuthentication yes'
-require_literal Dockerfile 'PermitRootLogin no'
-require_literal Dockerfile 'AllowUsers dev'
-require_literal Dockerfile '--channel 8.0'
-require_literal Dockerfile '--channel 9.0'
-require_literal Dockerfile '--channel 10.0'
-require_literal Dockerfile 'nvm install --lts'
-
-if grep -Fq -- '--channel 7.0' Dockerfile; then
-  fail 'Dockerfile must not install .NET 7'
-fi
-
-require_literal entrypoint.sh 'DEVBOX_SSH_PASSWORD'
-require_literal entrypoint.sh 'chpasswd'
-require_literal entrypoint.sh 'ssh_host_ed25519_key'
-require_literal entrypoint.sh 'sshd -D -e'
-
-require_literal scripts/install-host.sh 'systemctl enable --now docker'
-require_literal scripts/install-host.sh 'docker compose up -d --build'
 
 WORKFLOW=.github/workflows/actions-desktop.yml
 require_literal "$WORKFLOW" 'name: Actions Server'
@@ -120,8 +99,16 @@ require_literal "$WORKFLOW" 'devbox_name:'
 require_literal "$WORKFLOW" 'DEVBOX_STATE_TOKEN: ${{ secrets.DEVBOX_STATE_TOKEN }}'
 require_literal "$WORKFLOW" 'DEVBOX_GIT_TOKEN: ${{ secrets.DEVBOX_GIT_TOKEN }}'
 require_literal "$WORKFLOW" 'bash scripts/configure-github-git.sh'
+require_literal "$WORKFLOW" 'run-name:'
+require_literal "$WORKFLOW" 'correlation_id:'
 require_literal "$WORKFLOW" 'DEVBOX_STATE_PASSWORD: ${{ secrets.DEVBOX_STATE_PASSWORD }}'
-require_literal "$WORKFLOW" "DEVBOX_STATE_BRANCH: \${{ inputs.state_branch || 'container_wordpress_2027' }}"
+require_literal "$WORKFLOW" 'DEVBOX_STATE_BRANCH: ${{ inputs.state_branch }}'
+if grep -Fq 'container_wordpress_2027' "$WORKFLOW"; then
+  fail 'Actions Server workflow must not hardcode a WordPress fallback state_branch'
+fi
+if grep -Fiq 'macintosh' "$WORKFLOW"; then
+  fail 'Actions Server workflow must not hardcode a local username'
+fi
 require_literal "$WORKFLOW" 'DEVBOX_STATE_BACKEND: release'
 require_literal "$WORKFLOW" "DEVBOX_STATE_COMMIT_RELEASE_POINTER: '1'"
 require_literal "$WORKFLOW" "DEVBOX_CHECKPOINT_ENABLED: '1'"
@@ -151,6 +138,7 @@ for forbidden in 'dotnet-install.sh' 'dotnet --list-sdks' 'php --version' 'compo
     fail "Actions host bootstrap must not install project runtime/toolchain: $forbidden"
   fi
 done
+require_literal "$WORKFLOW" 'Prepare WSL-compatible workspace mount'
 require_literal "$WORKFLOW" 'bash scripts/restore-git-state.sh'
 require_literal "$WORKFLOW" 'name: Configure Git identity and GitHub authentication'
 GIT_AUTH=scripts/configure-github-git.sh
@@ -163,6 +151,10 @@ require_literal "$WORKFLOW" 'sudo install -m 0755 scripts/request-session-stop.s
 require_literal "$WORKFLOW" 'printf '\''%s\n'\'' "$GITHUB_RUN_ID" > /tmp/devbox-current-run-id'
 require_literal "$WORKFLOW" 'To stop gracefully, run: devbox-stop'
 require_literal "$WORKFLOW" 'DEVBOX_FINAL_SAVE=1 bash scripts/save-git-state.sh'
+require_literal "$WORKFLOW" 'DEVBOX_BASE_COMMIT_FILE: /tmp/devbox-base-commit'
+require_literal "$WORKFLOW" 'DEVBOX_SAVE_RECEIPT_FILE=/tmp/devbox-final-save-receipt.json'
+require_literal "$WORKFLOW" 'Audit final persistent state'
+require_literal "$WORKFLOW" 'DEVBOX_AUDIT_MODE=verified bash scripts/restore-git-state.sh --audit'
 require_literal "$WORKFLOW" '/tmp/devbox-session-ready'
 require_literal "$WORKFLOW" 'touch /tmp/devbox-boot.marker'
 
@@ -174,6 +166,7 @@ server_line=$(grep -nF 'bash scripts/start-actions-server.sh' "$WORKFLOW" | head
 loop_line=$(grep -nF 'bash scripts/state-session-loop.sh' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
 tailscale_stop_line=$(grep -nF 'bash scripts/stop-tailscale.sh' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
 save_line=$(grep -nF 'bash scripts/save-git-state.sh' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
+audit_line=$(grep -nF 'bash scripts/restore-git-state.sh --audit' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
 restart_line=$(grep -nF 'bash scripts/restart-actions-server.sh' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
 baseline_line=$(grep -nF 'touch /tmp/devbox-boot.marker' "$WORKFLOW" | head -n1 | cut -d: -f1 || true)
 if [[ -z "$cleanup_line" || -z "$restore_line" ]] || ! (( cleanup_line < restore_line )); then
@@ -185,8 +178,8 @@ fi
 if [[ -z "$baseline_line" ]] || ! (( server_line < baseline_line && baseline_line < loop_line )); then
   fail 'system delta baseline must be created after SSH setup and before the user session loop'
 fi
-if [[ -z "$tailscale_stop_line" || -z "$save_line" || -z "$restart_line" ]] || ! (( loop_line < tailscale_stop_line && tailscale_stop_line < save_line && save_line < restart_line )); then
-  fail 'Tailscale identity must be quiesced before save, and automatic restart must happen only after the final persistent state save'
+if [[ -z "$tailscale_stop_line" || -z "$save_line" || -z "$audit_line" || -z "$restart_line" ]] || ! (( loop_line < tailscale_stop_line && tailscale_stop_line < save_line && save_line < audit_line && audit_line < restart_line )); then
+  fail 'Tailscale identity must be quiesced before save, final audit must follow save, and automatic restart must happen only after final audit'
 fi
 
 if grep -Eq '^[[:space:]]*schedule:' "$WORKFLOW"; then
@@ -201,22 +194,6 @@ if grep -Eq 'start-actions-desktop|noVNC|cloudflared|graphical desktop|DESKTOP_U
 fi
 if grep -Eiq 'R2_|cloudflarestorage|Backblaze|B2_' "$WORKFLOW"; then
   fail 'Actions Server persistence must use the private Git state repository, not R2/B2'
-fi
-
-SETUP=scripts/setup-actions-toolchain.sh
-require_literal "$SETUP" 'for channel in 8.0 9.0 10.0'
-require_literal "$SETUP" '--channel "$channel"'
-require_literal "$SETUP" 'nvm install --lts'
-
-nvm_disable_line=$(grep -nF 'set +u' "$SETUP" | head -n1 | cut -d: -f1 || true)
-nvm_source_line=$(grep -nF 'source "$NVM_DIR/nvm.sh"' "$SETUP" | head -n1 | cut -d: -f1 || true)
-nvm_use_line=$(grep -nF 'nvm use --lts' "$SETUP" | head -n1 | cut -d: -f1 || true)
-nvm_restore_line=$(grep -nF 'set -u' "$SETUP" | tail -n1 | cut -d: -f1 || true)
-if [[ -z "$nvm_disable_line" || -z "$nvm_source_line" || -z "$nvm_use_line" || -z "$nvm_restore_line" ]]; then
-  fail 'setup script must guard NVM calls from bash nounset'
-fi
-if ! (( nvm_disable_line < nvm_source_line && nvm_source_line < nvm_use_line && nvm_use_line < nvm_restore_line )); then
-  fail 'setup script must disable nounset before sourcing/using NVM and restore it afterward'
 fi
 
 CLEANUP=scripts/cleanup-runner.sh
@@ -329,7 +306,7 @@ for text in 'system-delta-v2.tar.zst' 'DEVBOX_SYSTEM_BASELINE_MARKER' '-cnewer' 
 done
 
 STATE_SAVE=scripts/save-git-state.sh
-for text in 'flock -w 300' 'bash "$SCRIPT_DIR/system-delta-state.sh" save' 'tar --zstd' 'gpg --batch' 'sha256sum' 'split -b' 'checkout -q --orphan' 'push -q origin' 'manifest.sha256' 'content.sha256' '2100000000' 'apt-packages.txt'; do
+for text in 'flock -w "${DEVBOX_LOCK_WAIT_SECONDS:-1200}"' 'bash "$SCRIPT_DIR/system-delta-state.sh" save' 'tar --zstd' 'gpg --batch' 'sha256sum' 'split -b' 'checkout -q --orphan' 'push -q origin' 'manifest.sha256' 'content.sha256' '2100000000' 'apt-packages.txt' 'write_save_receipt' 'Concurrent remote state update detected' 'DEVBOX_BASE_COMMIT_FILE' 'DEVBOX_DB_LOGICAL_BACKUP'; do
   require_literal "$STATE_SAVE" "$text"
 done
 verify_line=$(grep -nF -- '--decrypt "$encrypted"' "$STATE_SAVE" | head -n1 | cut -d: -f1 || true)
@@ -343,7 +320,7 @@ fi
 
 STATE_RESTORE=scripts/restore-git-state.sh
 require_literal "$STATE_RESTORE" 'bash "$SCRIPT_DIR/system-delta-state.sh" restore'
-for text in 'manifest.sha256' 'content.sha256' 'verify_digest "$payload_dir/manifest.sha256" "$encrypted"' 'verify_digest "$payload_dir/content.sha256" "$archive"' 'sha256sum "$file"' 'gpg --batch' 'archive_options=(--zstd)' 'tar "${archive_options[@]}" -tf' 'tar "${archive_options[@]}" -xpf' 'tar "${archive_options[@]}" --compare' 'No persistent state branch or release found'; do
+for text in 'manifest.sha256' 'content.sha256' 'verify_digest "$payload_dir/manifest.sha256" "$encrypted"' 'verify_digest "$payload_dir/content.sha256" "$archive"' 'sha256sum "$file"' 'gpg --batch' 'archive_options=(--zstd)' 'tar "${archive_options[@]}" -tf' 'tar "${archive_options[@]}" -xpf' 'tar "${archive_options[@]}" --compare' 'No persistent state branch or release found' '--xattrs-include=' 'DEVBOX_EXPECT_COMMIT' 'rotating-audit-verified' 'DEVBOX_BASE_COMMIT_FILE'; do
   require_literal "$STATE_RESTORE" "$text"
 done
 
@@ -437,6 +414,10 @@ fi
 if grep -Fq 'desktop-smoke:' "$CI"; then
   fail 'CI must use the SSH server smoke test instead of the old desktop smoke test'
 fi
+if grep -Eq 'Polcaro1989/Repository-|brunch_2027' "$CI"; then
+  fail 'CI must not contain legacy backup-audit repository/branch references'
+fi
+require_literal "$CI" 'python3 -B -m unittest discover -s tests -p "test_*.py" -v'
 
 if grep -R --exclude='.env.example' --exclude='test-config.sh' -E 'DEVBOX_SSH_PASSWORD=[^$<{[:space:]][^[:space:]]{8,}' . >/dev/null 2>&1; then
   fail 'a concrete DEVBOX_SSH_PASSWORD appears to be committed'

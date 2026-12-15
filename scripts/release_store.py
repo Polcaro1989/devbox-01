@@ -1,11 +1,14 @@
 """Versioned release assets: commit a new generation only after verified upload."""
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
 import re
 import sys
 import tempfile
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -54,6 +57,53 @@ class SafeRedirect(urllib.request.HTTPRedirectHandler):
             new.remove_header("Authorization")
         return new
 
+_cooldown_lock = threading.Lock()
+_cooldown_until = 0.0
+
+
+def wait_cooldown():
+    while True:
+        with _cooldown_lock:
+            delay = _cooldown_until - time.monotonic()
+        if delay <= 0:
+            return
+        time.sleep(delay)
+
+
+def rate_limited(exc):
+    return isinstance(exc, urllib.error.HTTPError) and (
+        exc.code == 429 or (exc.code == 403 and exc.headers and
+            (exc.headers.get("Retry-After") or exc.headers.get("X-RateLimit-Remaining") == "0")))
+
+
+def transient(exc):
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in (500, 502, 503, 504) or rate_limited(exc)
+    return isinstance(exc, (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException))
+
+
+def retry_wait(exc, attempt, operation):
+    global _cooldown_until
+    delay = 2 ** (attempt + 1)
+    if rate_limited(exc):
+        delay = max(delay, 60)
+    if isinstance(exc, urllib.error.HTTPError) and exc.headers:
+        value = exc.headers.get("Retry-After", "")
+        if value.isdigit():
+            delay = max(delay, int(value))
+        if exc.headers.get("X-RateLimit-Remaining") == "0":
+            reset = exc.headers.get("X-RateLimit-Reset", "")
+            if reset.isdigit():
+                delay = max(delay, int(reset) - int(time.time()) + 1)
+    if rate_limited(exc):
+        with _cooldown_lock:
+            _cooldown_until = max(_cooldown_until, time.monotonic() + delay)
+    if delay > 600:
+        raise exc
+    print(f"GitHub: {operation}; tentativa {attempt + 2}/5 em {delay}s (HTTP {getattr(exc, 'code', 'rede')})", file=sys.stderr, flush=True)
+    time.sleep(delay)
+
+
 class Store:
     def __init__(self, repo, token, tag):
         if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
@@ -71,7 +121,14 @@ class Store:
             raise ValueError("Unexpected GitHub API host")
         req = urllib.request.Request(url, data=data, method=method,
                                      headers={**self.headers, **(headers or {})})
-        return self.opener.open(req, timeout=300)
+        for attempt in range(5):
+            wait_cooldown()
+            try:
+                return self.opener.open(req, timeout=300)
+            except (OSError, http.client.HTTPException) as exc:
+                if method not in ("GET", "PATCH") or not transient(exc) or attempt == 4:
+                    raise
+                retry_wait(exc, attempt, method)
 
     def json(self, url, method="GET", obj=None):
         data = None if obj is None else json.dumps(obj).encode()
@@ -99,26 +156,72 @@ class Store:
             page += 1
 
     def create(self):
-        return self.json(self.base + "/releases", "POST",
-                         {"tag_name": self.tag, "name": self.tag, "body": "No committed generation yet",
-                          "draft": False, "prerelease": False})
+        for attempt in range(5):
+            try:
+                return self.json(
+                    self.base + "/releases",
+                    "POST",
+                    {"tag_name": self.tag, "name": self.tag, "body": "No committed generation yet",
+                     "draft": False, "prerelease": False},
+                )
+            except (OSError, http.client.HTTPException) as exc:
+                if not transient(exc) or attempt == 4:
+                    raise
+                retry_wait(exc, attempt, "criar Release")
+                existing = self.lookup()
+                if existing is not None:
+                    if existing.get("tag_name") != self.tag or existing.get("body") != "No committed generation yet":
+                        raise ValueError("Unexpected existing Release after retry")
+                    return existing
 
     def upload(self, release, name, path):
         size = path.stat().st_size
         with path.open("rb") as f:
             expected = hashlib.file_digest(f, "sha256").hexdigest()
         url = release["upload_url"].split("{", 1)[0] + "?" + urllib.parse.urlencode({"name": name})
-        with path.open("rb") as data:
-            with self.request(url, "POST", data, {"Content-Type": "application/octet-stream",
-                                                   "Content-Length": str(size)}) as response:
-                asset = json.load(response)
-        if asset.get("name") != name or asset.get("state") != "uploaded" or asset.get("size") != size:
-            raise ValueError("Upload metadata mismatch")
-        actual = asset.get("digest") or "sha256:" + self.download(asset)
-        if actual != "sha256:" + expected:
-            raise ValueError("Upload digest mismatch")
+
+        def verify(asset):
+            if asset.get("name") != name or asset.get("state") != "uploaded" or asset.get("size") != size:
+                raise ValueError("Upload metadata mismatch")
+            actual = asset.get("digest") or "sha256:" + self.download(asset)
+            if actual != "sha256:" + expected:
+                raise ValueError("Upload digest mismatch")
+
+        for attempt in range(5):
+            try:
+                with path.open("rb") as data:
+                    with self.request(url, "POST", data, {"Content-Type": "application/octet-stream",
+                                                           "Content-Length": str(size)}) as response:
+                        asset = json.load(response)
+                verify(asset)
+                return asset
+            except (OSError, http.client.HTTPException) as exc:
+                if not transient(exc) or attempt == 4:
+                    raise
+                retry_wait(exc, attempt, "upload de bloco")
+                candidates = [a for a in self.assets(release) if a.get("name") == name]
+                if len(candidates) > 1:
+                    raise ValueError("Duplicate assets after upload")
+                if candidates:
+                    asset = candidates[0]
+                    if asset.get("state") == "uploaded":
+                        verify(asset)
+                        return asset
+                    if asset.get("state") != "starter" or asset.get("size") != 0:
+                        raise ValueError("Unexpected incomplete asset; preserving it")
+                    with self.request(self.base + "/releases/assets/" + str(int(asset["id"])), "DELETE"):
+                        pass
 
     def download(self, asset, target=None):
+        for attempt in range(5):
+            try:
+                return self._download_once(asset, target)
+            except (OSError, http.client.HTTPException) as exc:
+                if not transient(exc) or attempt == 4:
+                    raise
+                retry_wait(exc, attempt, "download de bloco")
+
+    def _download_once(self, asset, target=None):
         sha = hashlib.sha256()
         size = 0
         with self.request(asset["url"], headers={"Accept": "application/octet-stream"}) as response:
@@ -235,7 +338,7 @@ def incremental_fetch(store, destination, generation):
     return manifest["content_sha256"]
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from rotating_release import rotating_publish, rotating_fetch, rotating_index, rotating_digest
+from rotating_release import rotating_publish, rotating_fetch, rotating_index, rotating_digest, rotating_audit_verified
 
 def main():
     command, tag, directory = sys.argv[1:4]
@@ -257,6 +360,16 @@ def main():
             rotating_fetch(open_tag, tag, Path(directory), rotating_source_tag, requested_generation)
         elif command == "rotating-digest":
             print(rotating_digest(open_tag, tag, rotating_source_tag, requested_generation))
+        elif command == "rotating-audit-verified":
+            print(rotating_audit_verified(
+                open_tag,
+                tag,
+                rotating_source_tag,
+                requested_generation,
+                os.environ["DEVBOX_STATE_PASSWORD"],
+                expected_content_sha256=os.environ.get("DEVBOX_EXPECT_CONTENT_SHA256", ""),
+                canary_count=int(os.environ.get("DEVBOX_AUDIT_CANARY_BLOCKS", "2")),
+            ))
         else:
             raise ValueError("Unknown rotating Release operation")
         return 0

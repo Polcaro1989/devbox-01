@@ -25,17 +25,67 @@ snapshot_started=$SECONDS
 [[ -f "$EXCLUDES_FILE" ]] || { echo "State exclusions file does not exist: $EXCLUDES_FILE" >&2; exit 1; }
 
 exec 9>"$LOCK_FILE"
-if ! flock -w 300 9; then
+if ! flock -w "${DEVBOX_LOCK_WAIT_SECONDS:-1200}" 9; then
   echo 'Timed out waiting for another state save to finish.' >&2
   exit 1
 fi
 
-work_dir="$(mktemp -d /tmp/devbox-state-save.XXXXXX)"
+tmp_base=/var/tmp
+[[ -d "$tmp_base" && -w "$tmp_base" ]] || tmp_base=/tmp
+work_dir="$(mktemp -d "$tmp_base/devbox-state-save.XXXXXX")"
+export TMPDIR="$work_dir"
 cleanup() {
   echo "METRIC: snapshot total seconds=$((SECONDS - snapshot_started))"
   rm -rf "$work_dir"
 }
 trap cleanup EXIT
+
+write_save_receipt() {
+  local commit_sha="$1" tag="$2" gen="$3" sha="$4" unchanged="$5"
+  [[ -n "${DEVBOX_SAVE_RECEIPT_FILE:-}" ]] || return 0
+  local tmp_receipt="${DEVBOX_SAVE_RECEIPT_FILE}.tmp.$$"
+  mkdir -p "$(dirname "$DEVBOX_SAVE_RECEIPT_FILE")"
+  python3 - "$tmp_receipt" "$STATE_BRANCH" "$commit_sha" "$tag" "$gen" "$sha" "$unchanged" <<'PY'
+import json, os, sys
+path, branch, commit_sha, tag, gen, sha, unchanged = sys.argv[1:8]
+data = {
+    "branch": branch,
+    "commit": commit_sha,
+    "release_tag": tag,
+    "generation": gen,
+    "content_sha256": sha,
+    "unchanged": unchanged == "1",
+}
+with open(path, "w", encoding="utf-8") as f:
+    json.dump(data, f, sort_keys=True)
+    f.write("\n")
+os.chmod(path, 0o600)
+PY
+  mv -f "$tmp_receipt" "$DEVBOX_SAVE_RECEIPT_FILE"
+}
+
+check_base_commit_cas() {
+  local actual="${1:-}"
+  [[ -n "$actual" ]] || actual="EMPTY"
+  [[ -n "${DEVBOX_BASE_COMMIT_FILE:-}" && -f "${DEVBOX_BASE_COMMIT_FILE}" ]] || return 0
+  local expected
+  expected="$(tr -d '[:space:]' < "$DEVBOX_BASE_COMMIT_FILE")"
+  [[ -n "$expected" ]] || return 0
+  if [[ "$actual" != "$expected" ]]; then
+    echo 'Concurrent remote state update detected; refusing overwrite.' >&2
+    exit 1
+  fi
+}
+
+update_base_commit() {
+  local new_commit="$1"
+  [[ -n "${DEVBOX_BASE_COMMIT_FILE:-}" ]] || return 0
+  local tmp_base_file="${DEVBOX_BASE_COMMIT_FILE}.tmp.$$"
+  mkdir -p "$(dirname "$DEVBOX_BASE_COMMIT_FILE")"
+  umask 077
+  printf '%s\n' "$new_commit" > "$tmp_base_file"
+  mv -f "$tmp_base_file" "$DEVBOX_BASE_COMMIT_FILE"
+}
 
 export GNUPGHOME="$work_dir/gnupg"
 mkdir -m 700 "$GNUPGHOME"
@@ -123,18 +173,21 @@ if (( incremental_mode )); then
   archive="$work_dir/snapshot.tar"
   echo 'Creating exact multi-project tar for content-addressed publication ...'
   phase_started=$SECONDS
-  tar --sort=name -cpf "$archive" --anchored --exclude-from="$EXCLUDES_FILE" -C "$PERSIST_ROOT" .
+  tar --sort=name --format=posix --sparse --sparse-version=0.0 --pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime --acls --xattrs --numeric-owner -cpf "$archive" --anchored --exclude-from="$EXCLUDES_FILE" -C "$PERSIST_ROOT" .
   content_hash="$(sha256sum "$archive" | awk '{print $1}')"
   tar -tf "$archive" >/dev/null
   echo "METRIC: incremental source archive seconds=$((SECONDS - phase_started))"
 
   previous_tag=''
   previous_generation=''
+  probe_commit=''
   probe_repo="$work_dir/previous-pointer"
   git -C "$work_dir" init -q previous-pointer
   git -C "$probe_repo" remote add origin "$remote_url"
   if state_probe_branch "$probe_repo"; then
     pointer_hash="$(state_git_read_content_hash "$probe_repo")"
+    probe_commit="$(git -C "$probe_repo" rev-parse FETCH_HEAD 2>/dev/null || true)"
+    check_base_commit_cas "$probe_commit"
     pointer_file="$(git -C "$probe_repo" show FETCH_HEAD:release-pointer.txt 2>/dev/null || true)"
     pointer_type="$(printf '%s\n' "$pointer_file" | sed -n '1p')"
     if [[ "$pointer_type" == 'format=devbox-chunk-pointer-v1' ||
@@ -151,6 +204,7 @@ if (( incremental_mode )); then
           remote_hash="$(state_release_incremental_digest "$previous_generation")"
         fi
         if [[ "$remote_hash" == "$content_hash" ]]; then
+          write_save_receipt "$probe_commit" "$previous_tag" "$previous_generation" "$content_hash" 1
           echo 'PASS: incremental snapshot unchanged, immutable verified pointer retained.'
           exit 0
         fi
@@ -159,6 +213,7 @@ if (( incremental_mode )); then
   else
     probe_status=$?
     [[ "$probe_status" == 2 ]] || exit "$probe_status"
+    check_base_commit_cas ""
   fi
 
   staged="$work_dir/incremental"
@@ -417,9 +472,15 @@ fi
     git -C "$publish_repo" fetch -q --no-tags --depth=1 --filter=blob:none \
       origin "refs/heads/$STATE_BRANCH"
     parent_commit="$(git -C "$publish_repo" rev-parse FETCH_HEAD)"
+    check_base_commit_cas "$parent_commit"
+    if [[ -n "${probe_commit:-}" && "$parent_commit" != "$probe_commit" ]]; then
+      echo 'Concurrent remote state update detected; refusing overwrite.' >&2
+      exit 1
+    fi
   else
     probe_status=$?
     [[ "$probe_status" -eq 2 ]] || exit "$probe_status"
+    check_base_commit_cas ""
   fi
 
   phase_started=$SECONDS
@@ -440,5 +501,7 @@ fi
   git -C "$publish_repo" push -q origin "refs/heads/$STATE_BRANCH:refs/heads/$STATE_BRANCH"
   echo "METRIC: git push seconds=$((SECONDS - phase_started)) source_bytes=$state_bytes"
 
+  update_base_commit "$new_commit"
+  write_save_receipt "$new_commit" "${published_tag:-$STATE_RELEASE_TAG}" "${committed_generation:-}" "$content_hash" 0
   echo "Persistent state saved successfully to Git branch ($STATE_BRANCH): verified generation in commit $new_commit."
   echo "METRIC: snapshot publish seconds=$((SECONDS - publish_started))"

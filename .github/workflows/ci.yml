@@ -39,30 +39,19 @@ jobs:
 
       - name: Validate Bash syntax
         run: |
-          for script in entrypoint.sh scripts/*.sh tests/*.sh; do
+          for script in scripts/*.sh tests/*.sh; do
             bash -n "$script" || exit 1
           done
-
-      - name: Verify project dependency manifest
-        run: bash tests/test-project-packages.sh
-
-      - name: Verify .NET shell profile regression
-        run: bash tests/test-shell-toolchain.sh
 
       - name: Git-backed persistence behavior
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends zstd gnupg
           bash tests/test-git-state.sh
-          bash tests/test-fast-snapshot.sh
           bash tests/test-hourly-checkpoints.sh
-          bash tests/test-hourly-git-roundtrip.sh
-          bash tests/test-release-pointer-e2e.sh
-          bash tests/test-release-backend-integration.sh
           bash tests/test-system-delta-state.sh
           python3 tests/test-release-store.py
           python3 tests/test-incremental-archive.py
-          python3 tests/test-incremental-release-store.py
           python3 tests/test-rotating-releases.py
           bash tests/test-rotating-pointer-e2e.sh
           bash tests/test-incremental-pointer-e2e.sh
@@ -79,6 +68,7 @@ jobs:
           bash tests/test-session-shutdown.sh
           bash tests/test-auto-restart.sh
           bash tests/test-qa-fixture-guard.sh
+          python3 -B -m unittest discover -s tests -p "test_*.py" -v
 
       - name: Docker persistence regression
         run: |
@@ -90,21 +80,8 @@ jobs:
           bash tests/test-docker-project-state.sh
           bash tests/test-docker-databases.sh
 
-      - name: Validate Compose
-        env:
-          DEVBOX_SSH_PASSWORD: ci-only-placeholder-not-a-real-secret
-        run: docker compose config >/dev/null
-
       - name: Real MySQL/PostgreSQL online SQL export and isolated import
         run: bash tests/test-real-sql-docker.sh
-      - name: Build image
-        run: docker build -t devbox-fullstack:test .
-
-      - name: Verify Docker toolchain
-        run: docker run --rm --entrypoint /usr/local/bin/verify-toolchain devbox-fullstack:test
-
-      - name: Verify owned-host volume persistence
-        run: bash tests/test-owned-host-persistence.sh devbox-fullstack:test
 
   server-smoke:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_full_validation == true }}
@@ -194,26 +171,3 @@ jobs:
           test "$(docker exec zerotrace-fixture cat /data/checkpoint.txt)" = second-live-write
           test "$(docker exec zerotrace-python cat /data/fixture.txt)" = python-project-v2
           echo 'PASS: two different running Docker workloads remain writable through raw incremental COW snapshot'
-
-  backup-audit:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_full_validation != true && github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - name: Checkout trusted revision
-        uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-      - name: Install audit dependencies
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends zstd gnupg
-      - name: Verify audit with disposable local fixtures
-        run: bash tests/test-git-state.sh
-      - name: Verify real backup in isolated temporary directory
-        env:
-          DEVBOX_STATE_REPO: Polcaro1989/Repository-
-          DEVBOX_STATE_BRANCH: brunch_2027
-          DEVBOX_STATE_TOKEN: ${{ secrets.DEVBOX_STATE_TOKEN }}
-          DEVBOX_STATE_PASSWORD: ${{ secrets.DEVBOX_STATE_PASSWORD }}
-        run: bash scripts/restore-git-state.sh --audit

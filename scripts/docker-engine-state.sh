@@ -91,7 +91,7 @@ engine_archive_name=engine.tar.zst
 tar_write_args=(-I "zstd -T0 -$docker_zstd_level")
 if [[ "${DEVBOX_INCREMENTAL_BACKEND:-0}" == 1 ]]; then
   engine_archive_name=engine.tar
-  tar_write_args=(--sort=name)
+  tar_write_args=(--sort=name --format=posix --sparse --sparse-version=0.0 --pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime)
 fi
 
 
@@ -114,7 +114,7 @@ case "$mode" in
       echo 'Docker daemon must be running during a hot checkpoint.' >&2; exit 1;
     }
     docker info >/dev/null
-    docker ps --format '{{.Names}}' > "$state_dir/running-containers.txt"
+    docker ps --format '{{.Names}}' | LC_ALL=C sort > "$state_dir/running-containers.txt"
     : > "$state_dir/forced-containers.txt"
     printf 'docker_active=%s\ncontainerd_active=%s\n' "$docker_active" "$containerd_active" > "$state_dir/services.env"
     view="$(bash "$cow_script" begin)"
@@ -145,6 +145,7 @@ case "$mode" in
     else
       rm -f "$state_dir/engine.tar"
     fi
+    touch -h -d '@1700000000' "$state_dir/running-containers.txt" "$state_dir/forced-containers.txt" "$state_dir/services.env" "$state_dir/engine.sha256" "$archive" "$state_dir" 2>/dev/null || true
     docker info >/dev/null
     echo "METRIC: live Docker COW compression seconds=$((SECONDS - started))"
     echo 'PASS: Docker COW checkpoint published locally with running services uninterrupted.'
@@ -171,7 +172,7 @@ case "$mode" in
     }
     trap cleanup_save EXIT
     if [[ "$docker_active" == "1" ]] && command -v docker >/dev/null 2>&1; then
-      docker ps --format '{{.Names}}' > "$running_file"
+      docker ps --format '{{.Names}}' | LC_ALL=C sort > "$running_file"
       mapfile -t running_ids < <(docker ps -q)
       if (( ${#running_ids[@]} > 0 )); then
         docker stop --time "$stop_timeout" "${running_ids[@]}" >/dev/null
@@ -216,6 +217,7 @@ case "$mode" in
     else
       rm -f "$state_dir/engine.tar"
     fi
+    touch -h -d '@1700000000' "$state_dir/running-containers.txt" "$state_dir/forced-containers.txt" "$state_dir/services.env" "$state_dir/engine.sha256" "$archive" "$state_dir" 2>/dev/null || true
 
     # The terminating runner never needs to serve traffic again. Restarting
     # Docker here can fail on a port binding and prevent the outer Git publish.
@@ -281,7 +283,7 @@ case "$mode" in
       fi
     done
     rm -f "$listing"
-    run_root tar "${engine_read_options[@]}" --acls --xattrs --numeric-owner -xpf "$state_dir/$engine_filename" -C "$machine_root"
+    run_root tar "${engine_read_options[@]}" --acls --xattrs --xattrs-include='*' --numeric-owner -xpf "$state_dir/$engine_filename" -C "$machine_root"
 
     start_engine "$docker_active" "$containerd_active"
     restart_previously_running "$state_dir/running-containers.txt"

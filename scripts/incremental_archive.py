@@ -29,25 +29,128 @@ def digest(path):
 
 
 def boundaries(path, maximum=64 * 1024 * 1024):
-    """Split at tar member boundaries; isolate large files in fixed blocks."""
+    """Stable phase-shift-free member-aligned chunks, including nested Docker TAR.
+
+    Isolates volatile subtrees (Docker volumes, container logs, containerd
+    metadata) from immutable layers and projects so small edits never shift
+    unrelated chunk boundaries. Remote format remains devbox-content-chunks-v1.
+    """
     path = Path(path)
     size = path.stat().st_size
-    if size == 0 or size % 512:
-        raise ValueError("Incomplete tar file")
+    if size == 0 or size % 512 or maximum < 4096 or maximum % 512:
+        raise ValueError("Invalid tar or chunk size")
+    mandatory = {0, size}
+    soft = {}
+
+    def structural_key(name, nested):
+        n = name.removeprefix("./")
+        parts = n.split("/")
+        if not nested:
+            return "/".join(parts[:2]) if len(parts) >= 2 else (parts[0] if parts else "")
+        if n.startswith("var/lib/docker/volumes/"):
+            return "/".join(parts[:5])
+        if n.startswith("var/lib/docker/containers/"):
+            return "/".join(parts[:4])
+        if n.startswith("var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/"):
+            return "/".join(parts[:5])
+        if len(parts) >= 4 and parts[0] == "var" and parts[1] == "lib":
+            return "/".join(parts[:4])
+        return "/".join(parts[:3])
+
+    def collect(tar, base, length, nested=False):
+        prev_key = None
+        for m in tar:
+            header = base + m.offset
+            data = base + m.offset_data
+            is_sparse = bool(getattr(m, "sparse", None))
+            if not base <= header <= data <= base + length:
+                raise ValueError("Invalid TAR member offset")
+            if is_sparse:
+                if m.name.removeprefix("./") == ".devbox-system-state/docker-engine/engine.tar" and not nested:
+                    raise ValueError("Nested Docker archive cannot be sparse")
+                mandatory.add(header)
+                prev_key = structural_key(m.name, nested)
+                continue
+            end = data + ((m.size + 511) // 512) * 512
+            sk = structural_key(m.name, nested)
+            if sk != prev_key:
+                if (not nested or
+                        sk.startswith((
+                            "var/lib/docker/volumes",
+                            "var/lib/docker/containers",
+                            "var/lib/containerd/io.containerd.metadata",
+                            "var/lib/containerd/io.containerd.content",
+                            "var/lib/containerd/io.containerd.snapshotter.v1.overlayfs",
+                        ))):
+                    mandatory.add(header)
+                else:
+                    hsk = int.from_bytes(hashlib.sha256(os.fsencode(sk)).digest()[:4], "big") >> 4
+                    soft[header] = min(soft.get(header, 1 << 32), hsk)
+                prev_key = sk
+
+            n = m.name.removeprefix("./")
+            if m.isfile() and n == ".devbox-system-state/docker-engine/engine.tar" and not nested:
+                if end > base + length or m.size % 512:
+                    raise ValueError("Invalid nested Docker archive")
+                mandatory.update((header, data, end))
+                with tar.extractfile(m) as f, tarfile.open(fileobj=f, mode="r:") as inner:
+                    collect(inner, data, m.size, True)
+            elif m.isfile() and (
+                m.size >= maximum // 4 or
+                (nested and n.startswith("var/lib/docker/volumes/") and m.size >= 4 * 1024 * 1024)
+            ):
+                if end > base + length:
+                    raise ValueError("Invalid TAR data range")
+                mandatory.update((header, data, end))
+                mandatory.update(range(data + maximum, end, maximum))
+            else:
+                hval = int.from_bytes(hashlib.sha256(os.fsencode(m.name)).digest()[:4], "big")
+                if hval < (1 << 23):
+                    soft[header] = min(soft.get(header, 1 << 32), hval)
+
     with tarfile.open(path, "r:") as t:
-        points = sorted({0, *(int(m.offset) for m in t), size})
-    start = 0
-    for a, b in zip(points, points[1:]):
-        if b - start <= maximum:
-            continue
-        if a > start:
-            yield start, a
-            start = a
-        while b - start > maximum:
-            yield start, start + maximum
-            start += maximum
-    if start < size:
-        yield start, size
+        collect(t, 0, size)
+
+    for mp in mandatory:
+        soft.pop(mp, None)
+
+    def build_ranges(points_set):
+        ranges = []
+        start = 0
+        for end in sorted(points_set):
+            while end - start > maximum:
+                ranges.append((start, start + maximum))
+                start += maximum
+            if end > start:
+                ranges.append((start, end))
+                start = end
+        return ranges
+
+    budget = 680
+    tier_limit = 1 << 32
+    ranges = build_ranges(mandatory | set(soft))
+    while len(ranges) > budget and tier_limit > 1:
+        tier_limit >>= 1
+        ranges = build_ranges(mandatory | {pt for pt, pri in soft.items() if pri < tier_limit})
+
+    if len(ranges) > budget:
+        minimum = max(maximum // 8, ((size + 699 * 512 - 1) // (699 * 512)) * 512)
+        maximum = max(maximum, minimum * 2)
+        if maximum > 512 * 1024 * 1024:
+            raise ValueError("Snapshot exceeds supported chunk capacity")
+        ranges = []
+        start = 0
+        for end in sorted(mandatory):
+            while end - start > maximum:
+                ranges.append((start, start + maximum))
+                start += maximum
+            if end - start >= minimum or end == size:
+                if end > start:
+                    ranges.append((start, end))
+                    start = end
+
+    for item in ranges:
+        yield item
 
 
 def run(*args):
