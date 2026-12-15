@@ -39,7 +39,7 @@ permissions:
   actions: write
 
 concurrency:
-  group: actions-server-v2-${{ github.repository }}-${{ inputs.devbox_name || 'devbox-01' }}
+  group: actions-server-v3-${{ github.repository }}-${{ inputs.devbox_name || 'devbox-01' }}
   cancel-in-progress: false
 
 jobs:

@@ -172,7 +172,7 @@ if grep -Fq -- 'contents: write' "$WORKFLOW"; then
   fail 'Actions Server GITHUB_TOKEN must not have contents write permission'
 fi
 require_literal "$WORKFLOW" 'workflow_dispatch:'
-require_literal "$WORKFLOW" 'group: actions-server-v2-'
+require_literal "$WORKFLOW" 'group: actions-server-v3-'
 require_literal "$WORKFLOW" 'runs-on: ubuntu-latest'
 require_literal "$WORKFLOW" 'timeout-minutes: 355'
 require_literal "$WORKFLOW" 'SSH_PASSWORD: ${{ secrets.DESKTOP_PASSWORD }}'
