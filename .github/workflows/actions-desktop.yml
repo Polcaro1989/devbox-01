@@ -1,5 +1,5 @@
 name: Actions Server
-run-name: Actions Server [${{ inputs.devbox_name || 'devbox-01' }} | ${{ inputs.state_branch }} | ${{ inputs.correlation_id || github.run_id }}]
+run-name: "Actions Server [${{ inputs.devbox_name || 'devbox-01' }} | ${{ inputs.state_branch }} | ${{ inputs.correlation_id || github.run_id }}]"
 
 on:
   workflow_dispatch:
@@ -215,24 +215,10 @@ jobs:
         run: |
           if [[ -f /tmp/devbox-session-ready ]]; then
             test -f /tmp/devbox-final-save-receipt.json || { echo 'Final save receipt is missing.' >&2; exit 1; }
-            eval "$(
-              python3 - /tmp/devbox-final-save-receipt.json "$DEVBOX_STATE_BRANCH" <<'PY'
-import json, shlex, sys
-data = json.load(open(sys.argv[1], encoding="utf-8"))
-if data.get("branch") != sys.argv[2]:
-    raise SystemExit("Receipt branch mismatch")
-for k, env_name in (
-    ("commit", "DEVBOX_EXPECT_COMMIT"),
-    ("release_tag", "DEVBOX_EXPECT_TAG"),
-    ("generation", "DEVBOX_EXPECT_GENERATION"),
-    ("content_sha256", "DEVBOX_EXPECT_CONTENT_SHA256"),
-):
-    val = str(data.get(k) or "")
-    if not val:
-        raise SystemExit(f"Missing receipt field: {k}")
-    print(f"export {env_name}={shlex.quote(val)}")
-PY
+            receipt_env="$(
+              python3 -c 'import json, shlex, sys; d = json.load(open(sys.argv[1], encoding="utf-8")); d.get("branch") == sys.argv[2] or sys.exit("Receipt branch mismatch"); fields = (("commit", "DEVBOX_EXPECT_COMMIT"), ("release_tag", "DEVBOX_EXPECT_TAG"), ("generation", "DEVBOX_EXPECT_GENERATION"), ("content_sha256", "DEVBOX_EXPECT_CONTENT_SHA256")); [str(d.get(k) or "") or sys.exit(f"Missing receipt field: {k}") for k, _ in fields]; print("\n".join(f"export {e}={shlex.quote(str(d[k]))}" for k, e in fields))' /tmp/devbox-final-save-receipt.json "$DEVBOX_STATE_BRANCH"
             )"
+            eval "$receipt_env"
             DEVBOX_AUDIT_MODE=verified bash scripts/restore-git-state.sh --audit
           else
             echo 'Session never became ready; skipping final audit.'

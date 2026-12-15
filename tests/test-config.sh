@@ -54,6 +54,89 @@ validate_workflows() (
 )
 validate_workflows .github/workflows || fail 'unexpected workflow or unreviewed artifact publication'
 
+# Regression guard: ensure every workflow YAML file stays valid and no block scalar breaks on unindented heredocs.
+python3 -B - <<'PY' || fail 'workflow YAML syntax or block-scalar validation failed'
+import glob
+import re
+import sys
+
+BLOCK_HEADER_RE = re.compile(r'^(\s*(?:-\s+)?)([^:#\s][^:#]*?)\s*:\s*[|>][0-9+-]*\s*(?:#.*)?$')
+VALID_OUTER_RE = re.compile(r'^(?:#|---\s*$|...\s*$|-\s+|-$|[A-Za-z0-9_.-]+\s*:(?:\s|$)|[\'"][^\'"]+[\'"]\s*:(?:\s|$))')
+
+
+def check_workflow_yaml_text(path: str, text: str) -> None:
+    lines = text.splitlines()
+    in_block = False
+    key_col = -1
+    block_indent = None
+
+    for lineno, raw in enumerate(lines, 1):
+        if re.match(r'^ *\t', raw):
+            raise ValueError(f'{path}:{lineno}: tab indentation is invalid in YAML')
+        stripped = raw.strip()
+        if not stripped:
+            continue
+        indent = len(raw) - len(raw.lstrip(' '))
+
+        if in_block:
+            if indent > key_col:
+                if block_indent is None:
+                    block_indent = indent
+                elif indent < block_indent:
+                    raise ValueError(
+                        f'{path}:{lineno}: under-indented line inside block scalar '
+                        f'(got {indent}, expected >= {block_indent})'
+                    )
+                continue
+            in_block = False
+            key_col = -1
+            block_indent = None
+            if not VALID_OUTER_RE.match(stripped):
+                raise ValueError(
+                    f'{path}:{lineno}: unexpected unindented/non-YAML line after block scalar: {stripped!r}'
+                )
+
+        if stripped.startswith('#'):
+            continue
+        match = BLOCK_HEADER_RE.match(raw)
+        if match:
+            in_block = True
+            key_col = len(match.group(1))
+            block_indent = None
+
+
+try:
+    check_workflow_yaml_text(
+        '<negative-fixture>',
+        'jobs:\n  s:\n    steps:\n      - run: |\n          python3 - <<\'PY\'\nimport json\nPY\n',
+    )
+    raise SystemExit('Negative YAML block-scalar fixture unexpectedly passed')
+except ValueError:
+    pass
+
+try:
+    import yaml  # type: ignore
+except ImportError:
+    yaml = None
+
+workflow_paths = sorted(glob.glob('.github/workflows/*.yml') + glob.glob('.github/workflows/*.yaml'))
+if not workflow_paths:
+    raise SystemExit('No workflow YAML files found')
+
+for wf_path in workflow_paths:
+    with open(wf_path, encoding='utf-8') as fh:
+        content = fh.read()
+    check_workflow_yaml_text(wf_path, content)
+    if yaml is not None:
+        parsed = yaml.safe_load(content)
+        if not isinstance(parsed, dict):
+            raise SystemExit(f'{wf_path}: top-level YAML must be a mapping')
+        if wf_path.endswith('actions-desktop.yml'):
+            on_block = parsed.get('on') if 'on' in parsed else parsed.get(True)
+            if not isinstance(on_block, dict) or 'workflow_dispatch' not in on_block:
+                raise SystemExit(f'{wf_path}: missing parsed workflow_dispatch trigger')
+PY
+
 for file in \
   scripts/cleanup-runner.sh scripts/configure-github-git.sh scripts/start-actions-server.sh \
   scripts/machine-identity.sh scripts/connect-tailscale.sh scripts/stop-tailscale.sh scripts/request-session-stop.sh \
