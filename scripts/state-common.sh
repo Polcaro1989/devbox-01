@@ -173,3 +173,54 @@ state_write_passphrase_file() {
   printf '%s\n' "$STATE_PASSWORD" > "$file"
   chmod 600 "$file"
 }
+
+state_extract_apt_signed_by_paths() {
+  local source_file="$1"
+  [[ -f "$source_file" ]] || return 0
+  case "$source_file" in
+    *.sources)
+      awk '
+        /^[Ss][Ii][Gg][Nn][Ee][Dd]-[Bb][Yy][[:space:]]*:/ {
+          in_sb = 1
+          sub(/^[^:]*:[[:space:]]*/, "", $0)
+          if ($0 ~ /^-----BEGIN/) { in_sb = 0; next }
+          n = split($0, parts, /[[:space:],]+/)
+          for (i = 1; i <= n; i++) if (parts[i] ~ /^\//) print parts[i]
+          next
+        }
+        in_sb && /^[[:space:]]+/ {
+          if ($0 ~ /-----BEGIN/) { in_sb = 0; next }
+          n = split($0, parts, /[[:space:],]+/)
+          for (i = 1; i <= n; i++) if (parts[i] ~ /^\//) print parts[i]
+          next
+        }
+        { in_sb = 0 }
+      ' "$source_file" | awk '!seen[$0]++'
+      ;;
+    *.list)
+      awk '
+        /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+        {
+          line = $0
+          while (match(line, /signed-by=[^[:space:]\]]+/)) {
+            val = substr(line, RSTART + 10, RLENGTH - 10)
+            n = split(val, parts, /,/)
+            for (i = 1; i <= n; i++) if (parts[i] ~ /^\//) print parts[i]
+            line = substr(line, RSTART + RLENGTH)
+          }
+        }
+      ' "$source_file" | awk '!seen[$0]++'
+      ;;
+  esac
+}
+
+state_apt_source_keyrings_present() {
+  local source_file="$1"
+  local root_prefix="${2:-}"
+  local kp
+  while IFS= read -r kp; do
+    [[ -n "$kp" ]] || continue
+    [[ -s "${root_prefix}${kp}" ]] || return 1
+  done < <(state_extract_apt_signed_by_paths "$source_file")
+  return 0
+}

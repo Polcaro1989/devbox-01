@@ -282,12 +282,32 @@ if [[ "$PERSIST_ROOT" == "/home/runner" ]]; then
 
   if command -v sudo >/dev/null 2>&1; then
     if compgen -G "$sys_state_dir/apt-sources/*" >/dev/null 2>&1; then
-      sudo mkdir -p /etc/apt/sources.list.d /etc/apt/keyrings
+      sudo mkdir -p /etc/apt/sources.list.d /etc/apt/keyrings /usr/share/keyrings
+      if [[ -d "$sys_state_dir/apt-sources/usr-share-keyrings" ]]; then
+        for key_file in "$sys_state_dir/apt-sources/usr-share-keyrings"/*; do
+          [[ -f "$key_file" ]] || continue
+          sudo cp -a "$key_file" "/usr/share/keyrings/$(basename "$key_file")"
+        done
+      fi
       for src_file in "$sys_state_dir/apt-sources"/*; do
+        [[ -f "$src_file" ]] || continue
         base="$(basename "$src_file")"
         case "$base" in
-          *.list|*.sources) sudo cp -a "$src_file" "/etc/apt/sources.list.d/$base" ;;
+          *.list|*.sources) ;;
           *) sudo cp -a "$src_file" "/etc/apt/keyrings/$base" ;;
+        esac
+      done
+      for src_file in "$sys_state_dir/apt-sources"/*; do
+        [[ -f "$src_file" ]] || continue
+        base="$(basename "$src_file")"
+        case "$base" in
+          *.list|*.sources)
+            if state_apt_source_keyrings_present "$src_file"; then
+              sudo cp -a "$src_file" "/etc/apt/sources.list.d/$base"
+            else
+              echo "::warning::Skipping persisted APT source $base because its signing key is missing."
+            fi
+            ;;
         esac
       done
     fi

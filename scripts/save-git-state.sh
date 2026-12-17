@@ -118,12 +118,18 @@ if [[ "$PERSIST_ROOT" == "/home/runner" ]] && command -v sudo >/dev/null 2>&1; t
   fi
 
   # 3. Capture third-party APT sources/keyrings if added.
-  mkdir -p "$state_meta_dir/apt-sources"
+  mkdir -p "$state_meta_dir/apt-sources" "$state_meta_dir/apt-sources/usr-share-keyrings"
   if [[ -d /etc/apt/sources.list.d ]]; then
     find /etc/apt/sources.list.d -maxdepth 2 -type f \( -name '*.list' -o -name '*.sources' \) 2>/dev/null | while read -r sf; do
       base="$(basename "$sf")"
       if [[ "$base" != "ubuntu.sources" && "$base" != "github-cli.list" ]]; then
         cp -a "$sf" "$state_meta_dir/apt-sources/" 2>/dev/null || true
+        while IFS= read -r kp; do
+          [[ -n "$kp" ]] || continue
+          if [[ "$kp" == /usr/share/keyrings/* && -f "$kp" ]]; then
+            cp -a "$kp" "$state_meta_dir/apt-sources/usr-share-keyrings/$(basename "$kp")" 2>/dev/null || true
+          fi
+        done < <(state_extract_apt_signed_by_paths "$sf")
       fi
     done
   fi

@@ -516,4 +516,87 @@ if grep -R --exclude='test-config.sh' -E '(github_pat_[A-Za-z0-9_]{20,}|ghp_[A-Z
   fail 'a concrete GitHub token appears to be committed'
 fi
 
+# Regression & progression guard: persisted APT sources must never restore broken NO_PUBKEY entries.
+require_literal "$STATE_COMMON" 'state_extract_apt_signed_by_paths()'
+require_literal "$STATE_COMMON" 'state_apt_source_keyrings_present()'
+require_literal "$STATE_SAVE" 'state_extract_apt_signed_by_paths'
+require_literal "$STATE_SAVE" 'usr-share-keyrings'
+require_literal "$STATE_RESTORE" 'state_apt_source_keyrings_present'
+require_literal "$STATE_RESTORE" 'usr-share-keyrings'
+require_literal "$STATE_RESTORE" 'Skipping persisted APT source $base because its signing key is missing.'
+
+(
+  tmp_apt="$(mktemp -d)"
+  trap 'rm -rf "$tmp_apt"' EXIT
+  # shellcheck source=../scripts/state-common.sh
+  source "$ROOT_DIR/scripts/state-common.sh"
+
+  mkdir -p "$tmp_apt/etc/apt/keyrings" "$tmp_apt/usr/share/keyrings"
+
+  cat > "$tmp_apt/xpra.sources" <<'EOF'
+Types: deb
+URIs: https://xpra.org/
+Suites: resolute
+Components: main
+Architectures: amd64
+Signed-By: /usr/share/keyrings/xpra.asc
+EOF
+
+  extracted="$(state_extract_apt_signed_by_paths "$tmp_apt/xpra.sources")"
+  [[ "$extracted" == "/usr/share/keyrings/xpra.asc" ]] || fail "unexpected .sources Signed-By extraction: $extracted"
+
+  # Regression: missing signing key must fail validation instead of breaking apt-get update.
+  if state_apt_source_keyrings_present "$tmp_apt/xpra.sources" "$tmp_apt"; then
+    fail 'missing /usr/share/keyrings/xpra.asc must be rejected'
+  fi
+
+  # Empty key file must also be rejected.
+  : > "$tmp_apt/usr/share/keyrings/xpra.asc"
+  if state_apt_source_keyrings_present "$tmp_apt/xpra.sources" "$tmp_apt"; then
+    fail 'empty signing key file must be rejected'
+  fi
+
+  # Progression: populated key restores cleanly.
+  printf 'dummy-key\n' > "$tmp_apt/usr/share/keyrings/xpra.asc"
+  state_apt_source_keyrings_present "$tmp_apt/xpra.sources" "$tmp_apt" || fail 'valid /usr/share/keyrings/xpra.asc must pass'
+
+  # Multi-path .sources + legacy .list + inline PGP block handling.
+  cat > "$tmp_apt/multi.sources" <<'EOF'
+Types: deb
+URIs: https://example.invalid/
+Suites: resolute
+Components: main
+Signed-By: /etc/apt/keyrings/one.gpg, /etc/apt/keyrings/two.asc
+EOF
+  printf 'k1\n' > "$tmp_apt/etc/apt/keyrings/one.gpg"
+  if state_apt_source_keyrings_present "$tmp_apt/multi.sources" "$tmp_apt"; then
+    fail 'multi-path .sources with missing second key must be rejected'
+  fi
+  printf 'k2\n' > "$tmp_apt/etc/apt/keyrings/two.asc"
+  state_apt_source_keyrings_present "$tmp_apt/multi.sources" "$tmp_apt" || fail 'multi-path .sources with both keys must pass'
+
+  cat > "$tmp_apt/inline.sources" <<'EOF'
+Types: deb
+URIs: https://example.invalid/
+Suites: resolute
+Components: main
+Signed-By:
+ -----BEGIN PGP PUBLIC KEY BLOCK-----
+ /9j/not-a-file-path
+ -----END PGP PUBLIC KEY BLOCK-----
+EOF
+  inline_paths="$(state_extract_apt_signed_by_paths "$tmp_apt/inline.sources")"
+  [[ -z "$inline_paths" ]] || fail "inline PGP Signed-By must not extract paths: $inline_paths"
+  state_apt_source_keyrings_present "$tmp_apt/inline.sources" "$tmp_apt" || fail 'inline PGP Signed-By should pass without external file'
+
+  cat > "$tmp_apt/demo.list" <<'EOF'
+deb [arch=amd64 signed-by=/etc/apt/keyrings/demo.gpg] https://example.invalid/ stable main
+EOF
+  if state_apt_source_keyrings_present "$tmp_apt/demo.list" "$tmp_apt"; then
+    fail 'legacy .list with missing signed-by key must be rejected'
+  fi
+  printf 'k3\n' > "$tmp_apt/etc/apt/keyrings/demo.gpg"
+  state_apt_source_keyrings_present "$tmp_apt/demo.list" "$tmp_apt" || fail 'legacy .list with present signed-by key must pass'
+)
+
 echo 'PASS: Actions Server SSH and Git/Release-backed persistence configuration contract satisfied'
