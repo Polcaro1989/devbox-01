@@ -597,6 +597,47 @@ EOF
   fi
   printf 'k3\n' > "$tmp_apt/etc/apt/keyrings/demo.gpg"
   state_apt_source_keyrings_present "$tmp_apt/demo.list" "$tmp_apt" || fail 'legacy .list with present signed-by key must pass'
+
+  # Regression: system-delta restore placing xpra.sources without key must be sanitized.
+  mkdir -p "$tmp_apt/etc/apt/sources.list.d"
+  cp "$tmp_apt/xpra.sources" "$tmp_apt/etc/apt/sources.list.d/xpra.sources"
+  cat > "$tmp_apt/etc/apt/sources.list.d/ubuntu.sources" <<'EOF'
+Types: deb
+URIs: http://archive.ubuntu.com/ubuntu
+Suites: resolute
+Components: main
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+EOF
+  cat > "$tmp_apt/etc/apt/sources.list.d/good.sources" <<'EOF'
+Types: deb
+URIs: https://good.example.invalid/
+Suites: resolute
+Components: main
+Signed-By: /etc/apt/keyrings/good.asc
+EOF
+  printf 'good-key\n' > "$tmp_apt/etc/apt/keyrings/good.asc"
+  rm -f "$tmp_apt/usr/share/keyrings/xpra.asc"
+
+  state_sanitize_apt_sources_dir "$tmp_apt/etc/apt/sources.list.d" "$tmp_apt"
+  [[ ! -e "$tmp_apt/etc/apt/sources.list.d/xpra.sources" ]] || fail 'broken xpra.sources must be removed after system-delta restore'
+  [[ -f "$tmp_apt/etc/apt/sources.list.d/ubuntu.sources" ]] || fail 'ubuntu.sources must stay intact'
+  [[ -f "$tmp_apt/etc/apt/sources.list.d/good.sources" ]] || fail 'good.sources with present key must stay intact'
 )
+
+require_literal "$STATE_COMMON" 'state_sanitize_apt_sources_dir()'
+require_literal "$STATE_RESTORE" 'state_sanitize_apt_sources_dir /etc/apt/sources.list.d'
+require_literal "$SERVER_SCRIPT" 'state_sanitize_apt_sources_dir /etc/apt/sources.list.d'
+
+delta_restore_line=$(grep -nF 'bash "$SCRIPT_DIR/system-delta-state.sh" restore' "$STATE_RESTORE" | head -n1 | cut -d: -f1 || true)
+sanitize_restore_line=$(grep -nF 'state_sanitize_apt_sources_dir /etc/apt/sources.list.d' "$STATE_RESTORE" | head -n1 | cut -d: -f1 || true)
+if [[ -z "$delta_restore_line" || -z "$sanitize_restore_line" ]] || ! (( delta_restore_line < sanitize_restore_line )); then
+  fail 'restore-git-state.sh must sanitize APT sources AFTER system-delta-state.sh restore'
+fi
+
+sanitize_server_line=$(grep -nF 'state_sanitize_apt_sources_dir /etc/apt/sources.list.d' "$SERVER_SCRIPT" | head -n1 | cut -d: -f1 || true)
+apt_update_server_line=$(grep -nF 'sudo apt-get update' "$SERVER_SCRIPT" | head -n1 | cut -d: -f1 || true)
+if [[ -z "$sanitize_server_line" || -z "$apt_update_server_line" ]] || ! (( sanitize_server_line < apt_update_server_line )); then
+  fail 'start-actions-server.sh must sanitize APT sources BEFORE sudo apt-get update'
+fi
 
 echo 'PASS: Actions Server SSH and Git/Release-backed persistence configuration contract satisfied'

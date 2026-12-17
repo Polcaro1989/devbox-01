@@ -338,6 +338,7 @@ if [[ "$PERSIST_ROOT" == "/home/runner" ]]; then
       echo "Restoring persisted system delta files..."
       bash "$SCRIPT_DIR/system-delta-state.sh" restore "$sys_state_dir"
     fi
+    state_sanitize_apt_sources_dir /etc/apt/sources.list.d
   fi
 fi
 

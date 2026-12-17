@@ -16,6 +16,10 @@ export DEBIAN_FRONTEND=noninteractive
 RUNTIME_DIR="${RUNNER_TEMP:-/tmp}/actions-server"
 mkdir -p "$RUNTIME_DIR"
 
+# shellcheck source=state-common.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/state-common.sh"
+state_sanitize_apt_sources_dir /etc/apt/sources.list.d
+
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends openssh-server
 sudo rm -rf /var/lib/apt/lists/*

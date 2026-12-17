@@ -224,3 +224,23 @@ state_apt_source_keyrings_present() {
   done < <(state_extract_apt_signed_by_paths "$source_file")
   return 0
 }
+
+state_sanitize_apt_sources_dir() {
+  local sources_dir="${1:-/etc/apt/sources.list.d}"
+  local root_prefix="${2:-}"
+  [[ -d "$sources_dir" ]] || return 0
+  local src_file base
+  while IFS= read -r src_file; do
+    [[ -f "$src_file" ]] || continue
+    base="$(basename "$src_file")"
+    [[ "$base" == "ubuntu.sources" ]] && continue
+    if ! state_apt_source_keyrings_present "$src_file" "$root_prefix"; then
+      if [[ -z "$root_prefix" && "$(id -u)" -ne 0 ]] && command -v sudo >/dev/null 2>&1; then
+        sudo rm -f "$src_file"
+      else
+        rm -f "$src_file"
+      fi
+      echo "::warning::Removed persisted APT source $base because its signing key is missing."
+    fi
+  done < <(find "$sources_dir" -maxdepth 1 -type f \( -name '*.list' -o -name '*.sources' \) 2>/dev/null | sort)
+}
