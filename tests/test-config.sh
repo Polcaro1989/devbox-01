@@ -142,7 +142,7 @@ for file in \
   scripts/machine-identity.sh scripts/connect-tailscale.sh scripts/stop-tailscale.sh scripts/request-session-stop.sh \
   scripts/state-common.sh scripts/save-git-state.sh scripts/restore-git-state.sh \
   scripts/state-session-loop.sh scripts/state-excludes.txt scripts/docker-engine-state.sh scripts/system-delta-state.sh \
-  tests/test-git-state.sh tests/test-docker-engine-state.sh tests/test-system-delta-state.sh tests/test-machine-identity.sh \
+  tests/test-git-state.sh tests/test-docker-engine-state.sh tests/test-docker-ephemeral-containers.sh tests/test-system-delta-state.sh tests/test-machine-identity.sh \
   tests/test_ported_persistence_units.py \
   .github/workflows/actions-desktop.yml .github/workflows/ci.yml \
   .gitignore; do
@@ -481,6 +481,8 @@ require_literal scripts/docker-engine-state.sh 'running-containers.txt'
 require_literal scripts/docker-engine-state.sh 'forced-containers.txt'
 require_literal scripts/docker-engine-state.sh 'DEVBOX_DOCKER_STOP_TIMEOUT:-120'
 require_literal scripts/docker-engine-state.sh 'restart_previously_running'
+require_literal scripts/docker-engine-state.sh 'is_docker_missing_object_error'
+require_literal scripts/docker-engine-state.sh 'HostConfig.AutoRemove'
 if grep -Eq '(^|/)\.git($|/)' "$EXCLUDES"; then
   fail '.git directories must not be excluded from persistent state'
 fi
@@ -495,6 +497,7 @@ require_literal "$CI" 'bash scripts/start-actions-server.sh'
 require_literal "$CI" 'bash tests/test-git-state.sh'
 require_literal "$CI" 'bash tests/test-machine-identity.sh'
 require_literal "$CI" 'bash tests/test-docker-engine-state.sh'
+require_literal "$CI" 'bash tests/test-docker-ephemeral-containers.sh'
 if grep -Eq '^[[:space:]]*pull_request:' "$CI"; then
   fail 'public devbox CI must not execute automatically on pull requests'
 fi

@@ -69,13 +69,41 @@ start_engine() {
   fi
 }
 
+is_docker_missing_object_error() {
+  local err="$1"
+  [[ -n "$err" ]] && printf '%s\n' "$err" | grep -Eqi 'no such (object|container)'
+}
+
+is_only_docker_missing_object_errors() {
+  local err="$1" line saw_line=0
+  while IFS= read -r line; do
+    [[ -n "${line//[[:space:]]/}" ]] || continue
+    saw_line=1
+    if ! printf '%s\n' "$line" | grep -Eqi 'no such (object|container)'; then
+      return 1
+    fi
+  done <<< "$err"
+  (( saw_line == 1 ))
+}
+
 restart_previously_running() {
-  local file="$1"
+  local file="$1" name err_file start_err
   [[ "$service_control" == "1" && -s "$file" ]] || return 0
+  err_file="$(mktemp /tmp/devbox-docker-start-err.XXXXXX)"
   while IFS= read -r name; do
     [[ -n "$name" ]] || continue
-    docker start "$name" >/dev/null
+    if ! docker start "$name" >/dev/null 2>"$err_file"; then
+      start_err="$(cat "$err_file" 2>/dev/null || true)"
+      if is_docker_missing_object_error "$start_err"; then
+        echo "::warning::Skipping missing Docker container '$name' during restore." >&2
+        continue
+      fi
+      rm -f "$err_file"
+      [[ -n "$start_err" ]] && printf '%s\n' "$start_err" >&2
+      return 1
+    fi
   done < "$file"
+  rm -f "$err_file"
 }
 
 relative_paths=(
@@ -159,12 +187,14 @@ case "$mode" in
 
     running_file="$state_dir/running-containers.txt"
     forced_file="$state_dir/forced-containers.txt"
+    docker_err_file="$(mktemp /tmp/devbox-docker-save-err.XXXXXX)"
     : > "$running_file"
     : > "$forced_file"
     # A failed final checkpoint must restore service availability rather than
     # leave the machine down without a committed recovery point.
     snapshot_committed=0
     cleanup_save() {
+      rm -f "$docker_err_file"
       if [[ "$final_save" == 0 || "$snapshot_committed" != 1 ]]; then
         start_engine "$docker_active" "$containerd_active" >/dev/null 2>&1 || true
         restart_previously_running "$running_file" >/dev/null 2>&1 || true
@@ -172,16 +202,92 @@ case "$mode" in
     }
     trap cleanup_save EXIT
     if [[ "$docker_active" == "1" ]] && command -v docker >/dev/null 2>&1; then
-      docker ps --format '{{.Names}}' | LC_ALL=C sort > "$running_file"
+      mapfile -t ps_names < <(docker ps --format '{{.Names}}' | LC_ALL=C sort)
       mapfile -t running_ids < <(docker ps -q)
+      declare -A container_names=()
+      declare -A excluded_names=()
+      stop_ids=()
+
+      write_running_containers_file() {
+        local target_file="$1"
+        shift
+        local cname_entry
+        : > "$target_file"
+        for cname_entry in "$@"; do
+          [[ -n "$cname_entry" ]] || continue
+          [[ -n "${excluded_names[$cname_entry]:-}" ]] && continue
+          printf '%s\n' "$cname_entry" >> "$target_file"
+        done
+      }
+
       if (( ${#running_ids[@]} > 0 )); then
-        docker stop --time "$stop_timeout" "${running_ids[@]}" >/dev/null
         for id in "${running_ids[@]}"; do
-          code="$(docker inspect --format '{{.State.ExitCode}}' "$id")"
-          if [[ "$code" == "137" ]]; then
-            docker inspect --format '{{.Name}}' "$id" | sed 's#^/##' >> "$forced_file"
+          [[ -n "$id" ]] || continue
+          if ! raw_name="$(docker inspect --format '{{.Name}}' "$id" 2>"$docker_err_file")"; then
+            inspect_err="$(cat "$docker_err_file" 2>/dev/null || true)"
+            if is_docker_missing_object_error "$inspect_err"; then
+              echo "::warning::Docker container $id vanished before stop; skipping." >&2
+              continue
+            fi
+            [[ -n "$inspect_err" ]] && printf '%s\n' "$inspect_err" >&2
+            exit 1
+          fi
+          cname="${raw_name#/}"
+          if ! auto_remove="$(docker inspect --format '{{.HostConfig.AutoRemove}}' "$id" 2>"$docker_err_file")"; then
+            inspect_err="$(cat "$docker_err_file" 2>/dev/null || true)"
+            if is_docker_missing_object_error "$inspect_err"; then
+              [[ -n "$cname" ]] && excluded_names["$cname"]=1
+              echo "::warning::Docker container $id vanished before stop; skipping." >&2
+              continue
+            fi
+            [[ -n "$inspect_err" ]] && printf '%s\n' "$inspect_err" >&2
+            exit 1
+          fi
+          if [[ "$auto_remove" == "true" && -n "$cname" ]]; then
+            excluded_names["$cname"]=1
+          fi
+          container_names["$id"]="$cname"
+          stop_ids+=("$id")
+        done
+      fi
+
+      if (( ${#ps_names[@]} > 0 )); then
+        write_running_containers_file "$running_file" "${ps_names[@]}"
+      fi
+
+      if (( ${#stop_ids[@]} > 0 )); then
+        if ! docker stop --time "$stop_timeout" "${stop_ids[@]}" >/dev/null 2>"$docker_err_file"; then
+          stop_err="$(cat "$docker_err_file" 2>/dev/null || true)"
+          if is_only_docker_missing_object_errors "$stop_err"; then
+            echo '::warning::One or more ephemeral Docker containers exited before docker stop completed.' >&2
+          else
+            [[ -n "$stop_err" ]] && printf '%s\n' "$stop_err" >&2
+            exit 1
+          fi
+        fi
+        for id in "${stop_ids[@]}"; do
+          if code="$(docker inspect --format '{{.State.ExitCode}}' "$id" 2>"$docker_err_file")"; then
+            if [[ "$code" == "137" ]]; then
+              forced_name="$(docker inspect --format '{{.Name}}' "$id" 2>/dev/null | sed 's#^/##' || true)"
+              [[ -n "$forced_name" ]] || forced_name="${container_names[$id]:-$id}"
+              printf '%s\n' "$forced_name" >> "$forced_file"
+            fi
+          else
+            inspect_err="$(cat "$docker_err_file" 2>/dev/null || true)"
+            if is_docker_missing_object_error "$inspect_err"; then
+              if [[ -n "${container_names[$id]:-}" ]]; then
+                excluded_names["${container_names[$id]}"]=1
+              fi
+              echo "::warning::Skipping ExitCode check for Docker container $id removed after stop (ephemeral/--rm)." >&2
+              continue
+            fi
+            [[ -n "$inspect_err" ]] && printf '%s\n' "$inspect_err" >&2
+            exit 1
           fi
         done
+        if (( ${#ps_names[@]} > 0 )); then
+          write_running_containers_file "$running_file" "${ps_names[@]}"
+        fi
         if [[ -s "$forced_file" ]]; then
           echo '::error::Forced Docker termination is not an application-consistent checkpoint. Refusing publication.' >&2
           sed 's/^/::error::  - /' "$forced_file" >&2
@@ -228,6 +334,7 @@ case "$mode" in
       echo 'Final Docker checkpoint: engine remains stopped until runner teardown.'
     fi
     snapshot_committed=1
+    rm -f "$docker_err_file"
     trap - EXIT
     echo 'PASS: Docker/containerd engine state saved'
     ;;
